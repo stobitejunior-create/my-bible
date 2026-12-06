@@ -9,6 +9,7 @@ struct ReaderView: View {
     @Environment(\.palette) private var p
     @State private var selected: Set<Int> = []        // verses picked (the highlight bar is open while any are)
     @State private var speaker = Speaker()
+    @State private var slides = false
     @State private var showExit = false
     @State private var exitTask: Task<Void, Never>?
     @Environment(\.horizontalSizeClass) private var hsize
@@ -20,7 +21,7 @@ struct ReaderView: View {
     @State private var flash: Int? = nil
     @State private var scrollTo: Int? = nil
 
-    enum Sheet: Identifiable { case verse(Int), books, versions, settings, search, menu, marks, bookmarks, history, sync, strongs(String, String), image(String, String), icloud
+    enum Sheet: Identifiable { case verse(Int), books, versions, settings, search, menu, marks, bookmarks, history, sync, strongs(String, String), image(String, String), icloud, random, slides
         var id: String { "\(self)" } }
 
     var body: some View {
@@ -51,6 +52,7 @@ struct ReaderView: View {
         .animation(.snappy(duration: 0.25), value: speaker.on)
         .statusBarHidden(m.fullScreen)
         .persistentSystemOverlays(m.fullScreen ? .hidden : .automatic)
+        .fullScreenCover(isPresented: $slides) { SlideshowView { b, c, v in open(b, c, verse: v) }.environment(m) }
         .sheet(item: $sheet) { s in sheetView(s).environment(\.palette, p).preferredColorScheme(p.dark ? .dark : .light) }
         .onChange(of: m.book) { selected = [] }
         .onChange(of: m.chapter) { selected = [] }
@@ -64,6 +66,11 @@ struct ReaderView: View {
     private func listen(from: Int = 1) {
         let verses = Bible.chapter(m.version, m.book, m.chapter).enumerated().map { ($0.offset + 1, VerseText.plain($0.element)) }
         speaker.play(verses, from: from, rate: m.speechRate)
+    }
+    private func startSlides() {
+        sheet = nil
+        if speaker.on { speaker.stop() }
+        Task { try? await Task.sleep(for: .milliseconds(450)); slides = true }
     }
     private func peekExit() {
         guard m.fullScreen else { return }
@@ -195,7 +202,9 @@ struct ReaderView: View {
         case .versions: VersionPicker()
         case .settings: SettingsSheet().presentationDetents([.medium, .large])
         case .search: SearchView { b, c, v in open(b, c, verse: v) }
-        case .menu: MenuSheet(go: { next in sheet = next }, open: { b, c, v in open(b, c, verse: v) })
+        case .menu: MenuSheet(go: { next in if case .slides = next { startSlides() } else { sheet = next } }, open: { b, c, v in open(b, c, verse: v) })
+        case .random: RandomSheet(open: { b, c, v in open(b, c, verse: v) }, slides: { startSlides() })
+        case .slides: EmptyView()
         case .marks: MarksView { b, c, v in open(b, c, verse: v) }
         case .bookmarks: SpotsView(title: "Bookmarks", bookmarks: true) { b, c, v in open(b, c, verse: v) }
         case .history: SpotsView(title: "History", bookmarks: false) { b, c, v in open(b, c, verse: v) }

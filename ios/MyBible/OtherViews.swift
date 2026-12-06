@@ -121,6 +121,10 @@ struct MenuSheet: View {
                     row("History", "clock.arrow.circlepath", "") { go(.history) }
                 }
                 Section {
+                    row("Random verse or book", "dice", "") { go(.random) }
+                    row("Full-screen verses", "play.rectangle", "") { go(.slides) }
+                }
+                Section {
                     row("Full screen", "arrow.up.left.and.arrow.down.right", m.fullScreen ? "On" : "Off") { m.fullScreen.toggle(); dismiss() }
                 }
                 Section {

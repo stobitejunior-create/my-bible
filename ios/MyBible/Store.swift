@@ -52,7 +52,9 @@ final class AppModel {
     var bookmarks: [Spot] = []
     var bookmarksT: Double = 0          // when the bookmarks list last changed
     var history: [Spot] = []
-    var tomb: [String: Double] = [:]    // highlights/notes taken off, and when (so other devices take them off too)
+    var tomb: [String: Double] = [:]
+    /// Your place in each book, by book key (the same "r-<key>" documents as the Mac app and phone site): {i, f, pct, bm, t, title, author, fn, k}
+    var rpos: [String: [String: Any]] = [:]    // highlights/notes taken off, and when (so other devices take them off too)
     // sync
     var session: [String: Any]? = nil      // {access, refresh, exp, email}
     var outbox: [String: [String: Any]] = [:]
@@ -117,7 +119,7 @@ final class AppModel {
             "marks": marks.mapValues { $0.dict },
             "bookmarks": bookmarks.map { ["b": $0.b, "c": $0.c, "v": $0.v, "t": $0.t] },
             "history": history.map { ["b": $0.b, "c": $0.c, "t": $0.t] },
-            "bookmarksT": bookmarksT, "tomb": tomb,
+            "bookmarksT": bookmarksT, "tomb": tomb, "rpos": rpos,
             "session": session ?? NSNull(), "outbox": outbox, "syncLast": syncLast, "syncAt": syncAt,
         ]
         if let d = try? JSONSerialization.data(withJSONObject: s) { try? d.write(to: stateURL, options: .atomic) }
@@ -129,6 +131,7 @@ final class AppModel {
         history = Self.spots(s["history"])
         bookmarksT = s["bookmarksT"] as? Double ?? 0
         tomb = s["tomb"] as? [String: Double] ?? [:]
+        rpos = s["rpos"] as? [String: [String: Any]] ?? [:]
         session = s["session"] as? [String: Any]
         outbox = s["outbox"] as? [String: [String: Any]] ?? [:]
         syncLast = s["syncLast"] as? String ?? syncLast
@@ -204,6 +207,25 @@ final class AppModel {
         await syncNow(first: true)
         return nil
     }
+    /// Save your place in a book (and share it with your other devices).
+    func setPlace(_ key: String, _ p: [String: Any]) {
+        var d = rpos[key] ?? [:]
+        for (k, v) in p { d[k] = v }
+        d["t"] = now
+        rpos[key] = d
+        persist()
+        placeTask?.cancel()
+        placeTask = Task { @MainActor in try? await Task.sleep(for: .seconds(3)); if !Task.isCancelled { self.put("r-" + key, d) } }
+    }
+    @ObservationIgnored private var placeTask: Task<Void, Never>?
+    /// One synced document (for the covers the Mac shares as "cv-<key>").
+    func doc(_ id: String) async -> [String: Any]? {
+        guard syncOn else { return nil }
+        let enc = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? id
+        let rows = try? await rest("GET", "bible_docs?select=data&deleted=is.false&id=eq.\(enc)") as? [[String: Any]]
+        return rows?.first?["data"] as? [String: Any]
+    }
+
     @MainActor func signOut() { session = nil; outbox = [:]; syncLast = "1970-01-01T00:00:00Z"; persist() }
 
     @MainActor func syncNow(first: Bool = false) async {
@@ -215,8 +237,17 @@ final class AppModel {
             let since = first ? "1970-01-01T00:00:00Z" : syncLast
             let enc = { (s: String) in s.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? s }
             while true {
-                let page = try await rest("GET", "bible_docs?select=id,data,deleted,updated_at&updated_at=gt.\(enc(since))&or=(id.like.m-*,id.like.x-*)&order=updated_at.asc&limit=1000&offset=\(off)") as? [[String: Any]] ?? []
+                let page = try await rest("GET", "bible_docs?select=id,data,deleted,updated_at&updated_at=gt.\(enc(since))&or=(id.like.m-*,id.like.x-*,id.like.r-*)&order=updated_at.asc&limit=1000&offset=\(off)") as? [[String: Any]] ?? []
                 rows += page; if page.count < 1000 { break }; off += 1000
+            }
+            if !UserDefaults.standard.bool(forKey: "rposPulled") {
+                // reading places from before this app read them
+                var off2 = 0
+                while true {
+                    let page = try await rest("GET", "bible_docs?select=id,data,deleted,updated_at&id=like.r-*&order=updated_at.asc&limit=1000&offset=\(off2)") as? [[String: Any]] ?? []
+                    rows += page; if page.count < 1000 { break }; off2 += 1000
+                }
+                UserDefaults.standard.set(true, forKey: "rposPulled")
             }
             if first {
                 // anything only on this device goes up too
@@ -225,7 +256,7 @@ final class AppModel {
                 if !bookmarks.isEmpty && !have.contains("x-bookmarks") { outbox["x-bookmarks"] = ["data": ["list": bookmarks.map { ["b": $0.b, "c": $0.c, "v": $0.v, "t": $0.t] }]] }
             }
             apply(rows, first: first)
-            if let last = rows.last?["updated_at"] as? String { syncLast = last }
+            if let last = rows.compactMap({ $0["updated_at"] as? String }).max(), last > syncLast { syncLast = last }
             let snap = outbox, ids = Array(snap.keys)
             for i in stride(from: 0, to: ids.count, by: 200) {
                 let part = ids[i..<min(i + 200, ids.count)].map { id -> [String: Any] in ["id": id, "data": snap[id]?["data"] ?? [String: Any](), "deleted": snap[id]?["deleted"] as? Bool ?? false] }
@@ -248,6 +279,9 @@ final class AppModel {
                 let theirs = Self.spots(d?["list"])
                 bookmarksT = now
                 bookmarks = first ? theirs + bookmarks.filter { x in !theirs.contains { $0.b == x.b && $0.c == x.c && $0.v == x.v } } : theirs
+            } else if id.hasPrefix("r-") {
+                let k = String(id.dropFirst(2))
+                if let d, (d["t"] as? Double ?? 0) > (rpos[k]?["t"] as? Double ?? 0) { rpos[k] = d }
             } else if id == "x-history" {
                 let theirs = Self.spots(d?["list"])
                 history = Array((history + theirs).sorted { $0.t > $1.t }.reduce(into: [Spot]()) { acc, s in if acc.last.map({ $0.b != s.b || $0.c != s.c }) ?? true { acc.append(s) } }.prefix(100))

@@ -142,31 +142,9 @@ struct VerseSheet: View {
             Button("Clear word highlights") { m.setMark(b, c + 1, verse, words: []) }.font(.system(size: 13.5)).padding(.top, 8)
         }
     }
-    /// The colour on each word of the verse.
-    private func wordColors(_ text: String, _ words: [Range<String.Index>], _ marks: [WordMark]) -> [String?] {
-        var out = [String?](repeating: nil, count: words.count)
-        for w in marks { if let r = VerseText.find(text, w.q, w.i) { for (i, x) in words.enumerated() where x.overlaps(r) { out[i] = w.c } } }
-        return out
-    }
-    /// Colour the picked words (each unbroken run becomes one highlight), or take the colour off them.
+    private func wordColors(_ text: String, _ words: [Range<String.Index>], _ marks: [WordMark]) -> [String?] { VerseText.wordColors(text, words, marks) }
     private func setWords(_ text: String, _ words: [Range<String.Index>], _ mk: Mark?, color: String, b: Int, c: Int) {
-        // what's on each word now, with the picked ones changed
-        var cols = wordColors(text, words, mk?.words ?? [])
-        for i in picked { cols[i] = color.isEmpty ? nil : color }
-        // rebuild the list from runs of the same colour
-        var out: [WordMark] = [], i = 0
-        while i < cols.count {
-            guard let col = cols[i] else { i += 1; continue }
-            var j = i; while j + 1 < cols.count, cols[j + 1] == col { j += 1 }
-            let r = words[i].lowerBound..<words[j].upperBound
-            let q = String(text[r])
-            var n = 0, from = text.startIndex
-            while let f = text.range(of: q, range: from..<text.endIndex), f.lowerBound < r.lowerBound { n += 1; from = f.upperBound }
-            out.append(WordMark(q: q, i: n, c: col))
-            i = j + 1
-        }
-        m.setMark(b, c + 1, verse, words: out)
-        picked = []
+        m.colorWords(b, c, verse, picked, color); picked = []
     }
 
     private func label(_ s: String) -> some View { Text(s).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.muted).padding(.top, 20).padding(.bottom, 8) }

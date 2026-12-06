@@ -116,6 +116,9 @@ struct MenuSheet: View {
                     }.listRowBackground(p.card)
                 }
                 Section {
+                    row("Library", "books.vertical", "\(Shelf.shared.books.count > 0 ? Shelf.shared.books.count.formatted() : "")") { go(.library) }
+                }
+                Section {
                     row("Highlights and notes", "highlighter", "\(m.marks.count)") { go(.marks) }
                     row("Bookmarks", "bookmark", "\(m.bookmarks.count)") { go(.bookmarks) }
                     row("History", "clock.arrow.circlepath", "") { go(.history) }

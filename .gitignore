@@ -4,3 +4,5 @@ dist/
 ePUB/
 .DS_Store
 __pycache__/
+# made from data/*.b64 by ios/make_data.py
+ios/MyBible/Bibles/

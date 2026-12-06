@@ -1,0 +1,233 @@
+// Everything the app remembers: where you are, settings, highlights and notes, bookmarks and history.
+// Saved on the device (Application Support/state.json, settings in UserDefaults) and, when you sign in to Sync,
+// kept the same as the Mac app and phone site through the same Stobite account and the same documents:
+//   m-<book>.<chapter>.<verse>  {b,c,v,color,note,t}   (book 0-based, chapter and verse 1-based)
+//   x-bookmarks {list:[{b,c,v,t}]}   x-history {list:[{b,c,t,d}]}  (history chapter 0-based)
+
+import SwiftUI
+import Observation
+
+struct Mark: Equatable { var b: Int; var c: Int; var v: Int; var color: String; var note: String; var t: Double
+    var dict: [String: Any] { ["b": b, "c": c, "v": v, "color": color, "note": note, "t": t] }
+    init(b: Int, c: Int, v: Int, color: String = "", note: String = "", t: Double = Date().timeIntervalSince1970 * 1000) { self.b = b; self.c = c; self.v = v; self.color = color; self.note = note; self.t = t }
+    init?(_ d: [String: Any]) {
+        guard let b = d["b"] as? Int, let c = d["c"] as? Int, let v = d["v"] as? Int else { return nil }
+        self.init(b: b, c: c, v: v, color: d["color"] as? String ?? "", note: d["note"] as? String ?? "", t: (d["t"] as? Double) ?? Double(d["t"] as? Int ?? 0))
+    }
+}
+struct Spot: Equatable, Hashable { var b: Int; var c: Int; var v: Int; var t: Double }
+
+@Observable
+final class AppModel {
+    // where you are (chapter is 0-based)
+    var version = UserDefaults.standard.string(forKey: "version") ?? "kjv" { didSet { save("version", version) } }
+    var book = UserDefaults.standard.object(forKey: "book") as? Int ?? 42 { didSet { save("book", book) } }
+    var chapter = UserDefaults.standard.object(forKey: "chapter") as? Int ?? 2 { didSet { save("chapter", chapter) } }
+    // reading settings
+    var theme = UserDefaults.standard.string(forKey: "theme") ?? "auto" { didSet { save("theme", theme) } }
+    var font = UserDefaults.standard.string(forKey: "font") ?? "newyork" { didSet { save("font", font) } }
+    var fontSize = UserDefaults.standard.object(forKey: "fontSize") as? Double ?? 20 { didSet { save("fontSize", fontSize) } }
+    var spacing = UserDefaults.standard.string(forKey: "spacing") ?? "normal" { didSet { save("spacing", spacing) } }
+    var redLetters = UserDefaults.standard.object(forKey: "red") as? Bool ?? true { didSet { save("red", redLetters) } }
+    var strongs = UserDefaults.standard.object(forKey: "strongs") as? Bool ?? true { didSet { save("strongs", strongs) } }
+    var godOnly = UserDefaults.standard.object(forKey: "godOnly") as? Bool ?? false { didSet { save("godOnly", godOnly) } }
+    var paragraphs = UserDefaults.standard.object(forKey: "paragraphs") as? Bool ?? false { didSet { save("paragraphs", paragraphs) } }
+
+    var marks: [String: Mark] = [:]
+    var bookmarks: [Spot] = []
+    var history: [Spot] = []
+    // sync
+    var session: [String: Any]? = nil      // {access, refresh, exp, email}
+    var outbox: [String: [String: Any]] = [:]
+    var syncLast = "1970-01-01T00:00:00Z"
+    var syncBusy = false
+    var syncError = ""
+    var syncAt: Double = 0
+
+    private func save(_ k: String, _ v: Any) { UserDefaults.standard.set(v, forKey: k) }
+
+    init() { loadState() }
+
+    var ver: Bible.Version { Bible.version(version) }
+    var godOn: Bool { godOnly && ver.marked }
+    static func key(_ b: Int, _ c: Int, _ v: Int) -> String { "m-\(b).\(c).\(v)" }
+    func mark(_ b: Int, _ c: Int, _ v: Int) -> Mark? { marks[Self.key(b, c + 1, v)] }
+
+    // MARK: going places
+    func go(_ b: Int, _ c: Int) {
+        book = b; chapter = max(0, min(c, Bible.chapters(b) - 1))
+        if history.first.map({ $0.b != b || $0.c != chapter }) ?? true {
+            history.insert(Spot(b: b, c: chapter, v: 0, t: now), at: 0); history = Array(history.prefix(100))
+            put("x-history", ["list": history.map { ["b": $0.b, "c": $0.c, "t": $0.t, "d": "iPhone"] }])
+        }
+        persist()
+    }
+    func next(_ d: Int) -> (Int, Int)? {
+        var b = book, c = chapter + d
+        if c < 0 { b -= 1; guard b >= 0 else { return nil }; c = Bible.chapters(b) - 1 }
+        else if c >= Bible.chapters(b) { b += 1; guard b < 66 else { return nil }; c = 0 }
+        return (b, c)
+    }
+    var now: Double { Date().timeIntervalSince1970 * 1000 }
+
+    // MARK: highlights, notes, bookmarks
+    func setMark(_ b: Int, _ c1: Int, _ v: Int, color: String? = nil, note: String? = nil) {
+        let k = Self.key(b, c1, v)
+        var m = marks[k] ?? Mark(b: b, c: c1, v: v)
+        if let color { m.color = color }; if let note { m.note = note }; m.t = now
+        if m.color.isEmpty && m.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { marks[k] = nil; put(k, nil) }
+        else { marks[k] = m; put(k, m.dict) }
+        persist()
+    }
+    func isBookmarked(_ b: Int, _ c1: Int, _ v: Int) -> Bool { bookmarks.contains { $0.b == b && $0.c == c1 && $0.v == v } }
+    @discardableResult func toggleBookmark(_ b: Int, _ c1: Int, _ v: Int) -> Bool {
+        let on: Bool
+        if let i = bookmarks.firstIndex(where: { $0.b == b && $0.c == c1 && $0.v == v }) { bookmarks.remove(at: i); on = false }
+        else { bookmarks.insert(Spot(b: b, c: c1, v: v, t: now), at: 0); on = true }
+        put("x-bookmarks", ["list": bookmarks.map { ["b": $0.b, "c": $0.c, "v": $0.v, "t": $0.t] }]); persist()
+        return on
+    }
+
+    // MARK: saving on the device
+    private var stateURL: URL {
+        let d = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d.appendingPathComponent("state.json")
+    }
+    func persist() {
+        let s: [String: Any] = [
+            "marks": marks.mapValues { $0.dict },
+            "bookmarks": bookmarks.map { ["b": $0.b, "c": $0.c, "v": $0.v, "t": $0.t] },
+            "history": history.map { ["b": $0.b, "c": $0.c, "t": $0.t] },
+            "session": session ?? NSNull(), "outbox": outbox, "syncLast": syncLast, "syncAt": syncAt,
+        ]
+        if let d = try? JSONSerialization.data(withJSONObject: s) { try? d.write(to: stateURL, options: .atomic) }
+    }
+    private func loadState() {
+        guard let d = try? Data(contentsOf: stateURL), let s = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
+        for (k, v) in s["marks"] as? [String: [String: Any]] ?? [:] { if let m = Mark(v) { marks[k] = m } }
+        bookmarks = Self.spots(s["bookmarks"])
+        history = Self.spots(s["history"])
+        session = s["session"] as? [String: Any]
+        outbox = s["outbox"] as? [String: [String: Any]] ?? [:]
+        syncLast = s["syncLast"] as? String ?? syncLast
+        syncAt = s["syncAt"] as? Double ?? 0
+    }
+    static func spots(_ x: Any?) -> [Spot] {
+        (x as? [[String: Any]] ?? []).compactMap { d in
+            guard let b = d["b"] as? Int, let c = d["c"] as? Int else { return nil }
+            return Spot(b: b, c: c, v: d["v"] as? Int ?? 0, t: (d["t"] as? Double) ?? Double(d["t"] as? Int ?? 0))
+        }
+    }
+
+    // MARK: sync (Stobite account; Supabase table bible_docs, one row per document)
+    static let sbURL = "https://hfamehbhdwptnlwmjsgi.supabase.co", sbKey = "sb_publishable_kd0MfCYGKikPa_VEhjxdpQ_3mzlP6En"
+    var syncOn: Bool { session != nil }
+    var email: String { session?["email"] as? String ?? "" }
+    @ObservationIgnored private var pushTask: Task<Void, Never>?
+
+    /// Queue a change for the other devices (nil = deleted).
+    func put(_ id: String, _ data: [String: Any]?) {
+        outbox[id] = data.map { ["data": $0] } ?? ["deleted": true, "data": [String: Any]()]
+        guard syncOn else { return }
+        pushTask?.cancel()
+        pushTask = Task { try? await Task.sleep(for: .seconds(1.5)); if !Task.isCancelled { await syncNow() } }
+    }
+
+    struct SyncError: LocalizedError { let errorDescription: String? }
+    private func auth(_ path: String, _ body: [String: Any]) async throws -> [String: Any] {
+        var r = URLRequest(url: URL(string: Self.sbURL + "/auth/v1/" + path)!)
+        r.httpMethod = "POST"; r.setValue(Self.sbKey, forHTTPHeaderField: "apikey"); r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        r.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (d, res) = try await URLSession.shared.data(for: r)
+        let j = (try? JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
+        if let h = res as? HTTPURLResponse, h.statusCode >= 300 {
+            throw SyncError(errorDescription: (j["msg"] ?? j["error_description"] ?? j["message"] ?? j["error"]) as? String ?? "Something went wrong (\(h.statusCode))")
+        }
+        return j
+    }
+    private func keep(_ j: [String: Any]) {
+        let user = j["user"] as? [String: Any]
+        session = ["access": j["access_token"] ?? "", "refresh": j["refresh_token"] ?? "",
+                   "exp": now + Double(j["expires_in"] as? Int ?? 3600) * 1000, "email": user?["email"] as? String ?? email]
+        persist()
+    }
+    private func token() async throws -> String {
+        guard let s = session else { throw SyncError(errorDescription: "Not signed in") }
+        if now > (s["exp"] as? Double ?? 0) - 60000 {
+            do { keep(try await auth("token?grant_type=refresh_token", ["refresh_token": s["refresh"] ?? ""])) }
+            catch { if error.localizedDescription.range(of: "refresh token|invalid|expired|not found", options: [.regularExpression, .caseInsensitive]) != nil { session = nil; persist() }; throw error }
+        }
+        return session?["access"] as? String ?? ""
+    }
+    private func rest(_ method: String, _ path: String, _ body: Any? = nil, _ extra: [String: String] = [:]) async throws -> Any? {
+        var r = URLRequest(url: URL(string: Self.sbURL + "/rest/v1/" + path)!)
+        r.httpMethod = method
+        r.setValue(Self.sbKey, forHTTPHeaderField: "apikey"); r.setValue("Bearer " + (try await token()), forHTTPHeaderField: "Authorization")
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        for (k, v) in extra { r.setValue(v, forHTTPHeaderField: k) }
+        if let body { r.httpBody = try JSONSerialization.data(withJSONObject: body) }
+        let (d, res) = try await URLSession.shared.data(for: r)
+        if let h = res as? HTTPURLResponse, h.statusCode >= 300 { throw SyncError(errorDescription: String(decoding: d.prefix(160), as: UTF8.self)) }
+        return d.isEmpty ? nil : try JSONSerialization.jsonObject(with: d)
+    }
+
+    @MainActor func signIn(email: String, password: String, create: Bool) async throws -> String? {
+        if create {
+            let j = try await auth("signup", ["email": email, "password": password])
+            if j["access_token"] == nil { return "Account created. Open the confirmation email, then come back and sign in." }
+            keep(j)
+        } else { keep(try await auth("token?grant_type=password", ["email": email, "password": password])) }
+        syncLast = "1970-01-01T00:00:00Z"
+        await syncNow(first: true)
+        return nil
+    }
+    @MainActor func signOut() { session = nil; outbox = [:]; syncLast = "1970-01-01T00:00:00Z"; persist() }
+
+    @MainActor func syncNow(first: Bool = false) async {
+        guard syncOn, !syncBusy else { return }
+        syncBusy = true; syncError = ""
+        defer { syncBusy = false }
+        do {
+            var rows: [[String: Any]] = [], off = 0
+            let since = first ? "1970-01-01T00:00:00Z" : syncLast
+            let enc = { (s: String) in s.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? s }
+            while true {
+                let page = try await rest("GET", "bible_docs?select=id,data,deleted,updated_at&updated_at=gt.\(enc(since))&or=(id.like.m-*,id.like.x-*)&order=updated_at.asc&limit=1000&offset=\(off)") as? [[String: Any]] ?? []
+                rows += page; if page.count < 1000 { break }; off += 1000
+            }
+            if first {
+                // anything only on this device goes up too
+                let have = Set(rows.compactMap { $0["id"] as? String })
+                for (k, m) in marks where !have.contains(k) && outbox[k] == nil { outbox[k] = ["data": m.dict] }
+                if !bookmarks.isEmpty && !have.contains("x-bookmarks") { outbox["x-bookmarks"] = ["data": ["list": bookmarks.map { ["b": $0.b, "c": $0.c, "v": $0.v, "t": $0.t] }]] }
+            }
+            apply(rows, first: first)
+            if let last = rows.last?["updated_at"] as? String { syncLast = last }
+            let snap = outbox, ids = Array(snap.keys)
+            for i in stride(from: 0, to: ids.count, by: 200) {
+                let part = ids[i..<min(i + 200, ids.count)].map { id -> [String: Any] in ["id": id, "data": snap[id]?["data"] ?? [String: Any](), "deleted": snap[id]?["deleted"] as? Bool ?? false] }
+                _ = try await rest("POST", "bible_docs?on_conflict=user_id,id", part, ["Prefer": "resolution=merge-duplicates,return=minimal"])
+            }
+            for id in ids { outbox[id] = nil }
+            syncAt = now
+        } catch { syncError = error.localizedDescription }
+        persist()
+    }
+    private func apply(_ rows: [[String: Any]], first: Bool) {
+        for r in rows {
+            guard let id = r["id"] as? String, outbox[id] == nil else { continue }
+            let d = (r["deleted"] as? Bool ?? false) ? nil : r["data"] as? [String: Any]
+            if id.hasPrefix("m-") {
+                if first, let mine = marks[id], (d == nil || mine.t > (Mark(d!)?.t ?? 0)) { outbox[id] = ["data": mine.dict]; continue }
+                marks[id] = d.flatMap { Mark($0) }
+            } else if id == "x-bookmarks" {
+                let theirs = Self.spots(d?["list"])
+                bookmarks = first ? theirs + bookmarks.filter { x in !theirs.contains { $0.b == x.b && $0.c == x.c && $0.v == x.v } } : theirs
+            } else if id == "x-history" {
+                let theirs = Self.spots(d?["list"])
+                history = Array((history + theirs).sorted { $0.t > $1.t }.reduce(into: [Spot]()) { acc, s in if acc.last.map({ $0.b != s.b || $0.c != s.c }) ?? true { acc.append(s) } }.prefix(100))
+            }
+        }
+    }
+}

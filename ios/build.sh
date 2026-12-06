@@ -18,6 +18,9 @@ IDS=$(python3 -c "import json,sys; d=json.load(open('$JSON')); print(' '.join(x[
 rm -f "$JSON"
 if [[ -z "$IDS" ]]; then echo "No iPhone or iPad connected. Plug one in (and unlock it), then run this again."; exit 0; fi
 for id in $IDS; do
+  # building for the device itself adds it to the free signing profile if it's new
+  xcodebuild -project ios/MyBible.xcodeproj -scheme MyBible -configuration Release -destination "id=$id" -derivedDataPath "$DD" \
+    -allowProvisioningUpdates -allowProvisioningDeviceRegistration build -quiet 2>&1 | grep -E "error" || true
   echo "Installing on $id…"
-  xcrun devicectl device install app --device "$id" "$APP" >/dev/null && echo "  installed ✓" || echo "  couldn’t install (is it unlocked and trusted? new devices must be added once by pressing Run in Xcode)"
+  xcrun devicectl device install app --device "$id" "$APP" >/dev/null && echo "  installed ✓" || echo "  couldn’t install (is it unlocked and trusted? Developer Mode on? Settings → Privacy & Security)"
 done

@@ -1,12 +1,17 @@
 // The reading screen: one chapter, the toolbar on top (hides while you read down, returns when you scroll up),
-// swipe sideways for the next or previous chapter, tap a verse for the highlight bar; More opens the verse view.
+// swipe sideways for the next or previous chapter, tap verses (one or several) for the highlight bar; More opens the
+// verse view. Also: listening, full screen, and a second version under each verse.
 
 import SwiftUI
 
 struct ReaderView: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
-    @State private var selected: Int? = nil          // verse number with the highlight bar open
+    @State private var selected: Set<Int> = []        // verses picked (the highlight bar is open while any are)
+    @State private var speaker = Speaker()
+    @State private var showExit = false
+    @State private var exitTask: Task<Void, Never>?
+    @Environment(\.horizontalSizeClass) private var hsize
     @State private var sheet: Sheet? = nil
     @State private var barHidden = false
     @State private var lastY: CGFloat = 0
@@ -15,7 +20,7 @@ struct ReaderView: View {
     @State private var flash: Int? = nil
     @State private var scrollTo: Int? = nil
 
-    enum Sheet: Identifiable { case verse(Int), books, versions, settings, search, menu, marks, bookmarks, history, sync, strongs(String, String)
+    enum Sheet: Identifiable { case verse(Int), books, versions, settings, search, menu, marks, bookmarks, history, sync, strongs(String, String), image(String, String), icloud
         var id: String { "\(self)" } }
 
     var body: some View {
@@ -25,14 +30,46 @@ struct ReaderView: View {
                 .id("\(m.book).\(m.chapter).\(m.version)")
                 .transition(.asymmetric(insertion: .move(edge: turnDir > 0 ? .trailing : .leading), removal: .move(edge: turnDir > 0 ? .leading : .trailing)))
                 .offset(x: dragX)
-            if let v = selected { HighlightBar(verse: v, close: { withAnimation(.snappy) { selected = nil } }, more: { sheet = .verse(v); selected = nil })
-                .transition(.move(edge: .bottom).combined(with: .opacity)) }
+            if !selected.isEmpty {
+                HighlightBar(verses: selected.sorted(), close: { withAnimation(.snappy) { selected = [] } }, more: { v in sheet = .verse(v); selected = [] })
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if speaker.on {
+                ListenBar(speaker: speaker).transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if m.fullScreen && showExit {
+                Button { withAnimation(.snappy) { m.fullScreen = false; showExit = false } } label: {
+                    Label("Exit full screen", systemImage: "arrow.down.right.and.arrow.up.left").font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 14).frame(height: 34).background(Capsule().fill(.ultraThinMaterial)).foregroundStyle(p.ink)
+                }
+                .frame(maxHeight: .infinity, alignment: .top).padding(.top, 10)
+                .transition(.opacity)
+            }
         }
-        .safeAreaInset(edge: .top, spacing: 0) { if !barHidden { topBar.transition(.move(edge: .top).combined(with: .opacity)) } }
+        .safeAreaInset(edge: .top, spacing: 0) { if !barHidden && !m.fullScreen { topBar.transition(.move(edge: .top).combined(with: .opacity)) } }
         .animation(.snappy(duration: 0.25), value: barHidden)
+        .animation(.snappy(duration: 0.25), value: m.fullScreen)
+        .animation(.snappy(duration: 0.25), value: speaker.on)
+        .statusBarHidden(m.fullScreen)
+        .persistentSystemOverlays(m.fullScreen ? .hidden : .automatic)
         .sheet(item: $sheet) { s in sheetView(s).environment(\.palette, p).preferredColorScheme(p.dark ? .dark : .light) }
-        .onChange(of: m.book) { selected = nil }
-        .onChange(of: m.chapter) { selected = nil }
+        .onChange(of: m.book) { selected = [] }
+        .onChange(of: m.chapter) { selected = [] }
+        .onAppear { speaker.onChapterEnd = { [self] in
+            guard m.next(1) != nil else { return }
+            turn(1)
+            Task { try? await Task.sleep(for: .milliseconds(700)); listen() }
+        } }
+    }
+
+    private func listen(from: Int = 1) {
+        let verses = Bible.chapter(m.version, m.book, m.chapter).enumerated().map { ($0.offset + 1, VerseText.plain($0.element)) }
+        speaker.play(verses, from: from, rate: m.speechRate)
+    }
+    private func peekExit() {
+        guard m.fullScreen else { return }
+        withAnimation { showExit = true }
+        exitTask?.cancel()
+        exitTask = Task { try? await Task.sleep(for: .seconds(2.5)); if !Task.isCancelled { withAnimation { showExit = false } } }
     }
 
     // MARK: top bar
@@ -47,7 +84,8 @@ struct ReaderView: View {
             }
             .background(Capsule().fill(p.ink.opacity(0.05))).overlay(Capsule().stroke(p.line, lineWidth: 0.5))
             Spacer(minLength: 0)
-            Button { sheet = .search } label: { Image(systemName: "magnifyingglass").font(.system(size: 16)).frame(width: 36, height: 36) }
+            Button { sheet = .search } label: { Image(systemName: "magnifyingglass").font(.system(size: 16)).frame(width: 34, height: 36) }
+            Button { if speaker.on { speaker.stop() } else { listen() } } label: { Image(systemName: speaker.on ? "speaker.wave.2.fill" : "headphones").font(.system(size: 16)).frame(width: 34, height: 36) }
             Button { sheet = .settings } label: { Text("Aa").font(.system(size: 15, weight: .medium)).frame(width: 36, height: 36) }
         }
         .foregroundStyle(p.ink)
@@ -64,15 +102,22 @@ struct ReaderView: View {
                     header.padding(.bottom, 26)
                     let verses = Bible.chapter(m.version, m.book, m.chapter)
                     let style = VerseText.Style(red: p.red, ink: p.ink, faint: p.faint, underline: p.faint.opacity(0.7), showRed: m.redLetters && m.ver.marked, strongs: m.strongs && m.ver.strongs, godOnly: m.godOn)
+                    let cmp = m.compare.isEmpty || m.compare == m.version ? nil : Bible.version(m.compare)
+                    let cmpVerses = cmp.map { Bible.chapter($0.id, m.book, m.chapter) } ?? []
+                    let cmpStyle = VerseText.Style(red: p.red.opacity(0.8), ink: p.muted, faint: p.faint, underline: .clear, showRed: m.redLetters && (cmp?.marked ?? false), strongs: false, godOnly: false)
                     let shown = verses.enumerated().filter { !m.godOn || VerseText.hasGod($0.element) }
                     if m.godOn && shown.isEmpty {
                         Text("No words spoken directly by God are recorded in this chapter.").font(.system(size: 15)).foregroundStyle(p.muted).padding(.top, 10)
                     }
                     ForEach(shown, id: \.offset) { i, s in
                         if !m.godOn, let t = VerseText.title(s) { Text(t).font(Fonts.font(m.font, m.fontSize * 0.86).italic()).foregroundStyle(p.muted).padding(.bottom, 10).padding(.leading, 34) }
-                        VerseRow(n: i + 1, text: VerseText.body(s, style), mark: m.mark(m.book, m.chapter, i + 1), selected: selected == i + 1, flash: flash == i + 1)
+                        let mk = m.mark(m.book, m.chapter, i + 1)
+                        let body = VerseText.paint(VerseText.body(s, style), mk?.words ?? []) { Highlights.of($0)?.fill(p) }
+                        let second = cmp.flatMap { c in cmpVerses[safe: i].map { VerseText.body($0, cmpStyle) } }
+                        VerseRow(n: i + 1, text: body, second: second, secondLabel: cmp?.abbr ?? "", wide: hsize == .regular, mark: mk,
+                                 selected: selected.contains(i + 1), flash: flash == i + 1 || speaker.verse == i + 1)
                             .id(i + 1)
-                            .onTapGesture { withAnimation(.snappy(duration: 0.22)) { selected = selected == i + 1 ? nil : i + 1 } }
+                            .onTapGesture { withAnimation(.snappy(duration: 0.22)) { if selected.contains(i + 1) { selected.remove(i + 1) } else { selected.insert(i + 1) } } }
                     }
                     footer.padding(.top, 40)
                 }
@@ -85,6 +130,7 @@ struct ReaderView: View {
             .simultaneousGesture(swipe)
             .onAppear { if let v = scrollTo { proxy.scrollTo(v, anchor: .center); flashVerse(v); scrollTo = nil } }
             .onChange(of: scrollTo) { _, v in if let v { withAnimation { proxy.scrollTo(v, anchor: .center) }; flashVerse(v); scrollTo = nil } }
+            .onChange(of: speaker.verse) { _, v in if let v { withAnimation(.easeInOut(duration: 0.5)) { proxy.scrollTo(v, anchor: UnitPoint(x: 0.5, y: 0.35)) } } }
         }
     }
     private func flashVerse(_ v: Int) { flash = v; Task { try? await Task.sleep(for: .seconds(1.4)); withAnimation(.easeOut(duration: 0.8)) { flash = nil } } }
@@ -97,7 +143,7 @@ struct ReaderView: View {
             Text(m.godOn ? "\(m.ver.abbr) · GOD’S WORDS ONLY" : m.ver.name.uppercased()).font(.system(size: 11, weight: .semibold)).tracking(0.9).foregroundStyle(p.faint).padding(.top, 8)
         }
         .padding(.leading, 34)
-        .contentShape(Rectangle()).onTapGesture { selected = nil }
+        .contentShape(Rectangle()).onTapGesture { selected = []; peekExit() }
     }
     private var footer: some View {
         HStack(spacing: 10) {
@@ -105,13 +151,14 @@ struct ReaderView: View {
             if let (b, c) = m.next(1) { Button { turn(1) } label: { Text("\(Bible.ref(b, c)) ›") }.buttonStyle(PillStyle(p: p, primary: true)) }
         }
         .padding(.leading, 34)
+        .contentShape(Rectangle()).onTapGesture { peekExit() }
     }
 
     // MARK: moving
     private func onScroll(_ y: CGFloat) {
         let d = y - lastY
         if y < 60 { if barHidden { barHidden = false }; lastY = y; return }
-        if d > 8 { if !barHidden { barHidden = true }; lastY = y } else if d < -14 { if barHidden { barHidden = false }; lastY = y }
+        if d > 8 { if !barHidden { barHidden = true }; lastY = y } else if d < -14 { if barHidden { barHidden = false }; lastY = y; peekExit() }
     }
     private var swipe: some Gesture {
         DragGesture(minimumDistance: 24)
@@ -128,11 +175,12 @@ struct ReaderView: View {
     }
     func turn(_ d: Int) {
         guard let (b, c) = m.next(d) else { return }
-        turnDir = d; selected = nil
+        turnDir = d; selected = []
         withAnimation(.snappy(duration: 0.32)) { dragX = 0; m.go(b, c) }
     }
     func open(_ b: Int, _ c: Int, verse: Int? = nil) {
-        sheet = nil; selected = nil
+        sheet = nil; selected = []
+        if speaker.on { speaker.stop() }
         turnDir = (b, c) > (m.book, m.chapter) ? 1 : -1
         withAnimation(.snappy(duration: 0.3)) { m.go(b, c) }
         if let verse { Task { try? await Task.sleep(for: .milliseconds(450)); scrollTo = verse } }
@@ -141,17 +189,20 @@ struct ReaderView: View {
     // MARK: sheets
     @ViewBuilder private func sheetView(_ s: Sheet) -> some View {
         switch s {
-        case .verse(let v): VerseSheet(verse: v, open: { b, c, v in open(b, c, verse: v) }, strongs: { w, id in sheet = .strongs(w, id) })
-        case .books: BookPicker { b, c in open(b, c) }
+        case .verse(let v): VerseSheet(verse: v, open: { b, c, v in open(b, c, verse: v) }, strongs: { w, id in sheet = .strongs(w, id) },
+                                       image: { t, r in sheet = .image(t, r) }, listen: { v in sheet = nil; listen(from: v) })
+        case .books: BookPicker { b, c, v in open(b, c, verse: v) }
         case .versions: VersionPicker()
         case .settings: SettingsSheet().presentationDetents([.medium, .large])
         case .search: SearchView { b, c, v in open(b, c, verse: v) }
-        case .menu: MenuSheet { next in sheet = next }
+        case .menu: MenuSheet(go: { next in sheet = next }, open: { b, c, v in open(b, c, verse: v) })
         case .marks: MarksView { b, c, v in open(b, c, verse: v) }
         case .bookmarks: SpotsView(title: "Bookmarks", bookmarks: true) { b, c, v in open(b, c, verse: v) }
         case .history: SpotsView(title: "History", bookmarks: false) { b, c, v in open(b, c, verse: v) }
         case .sync: SyncView()
+        case .icloud: CloudView()
         case .strongs(let w, let id): StrongsView(word: w, id: id).presentationDetents([.medium, .large])
+        case .image(let t, let r): VerseImageSheet(text: t, ref: r)
         }
     }
 }
@@ -159,7 +210,8 @@ struct ReaderView: View {
 struct VerseRow: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
-    let n: Int; let text: AttributedString; let mark: Mark?; let selected: Bool; let flash: Bool
+    let n: Int; let text: AttributedString; var second: AttributedString? = nil; var secondLabel = ""; var wide = false
+    let mark: Mark?; let selected: Bool; let flash: Bool
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             ZStack(alignment: .topTrailing) {
@@ -167,49 +219,80 @@ struct VerseRow: View {
                 if let mk = mark, !mk.note.isEmpty { Circle().fill(p.accent.opacity(0.8)).frame(width: 6, height: 6).offset(x: 4, y: m.fontSize * 1.1) }
             }
             .frame(width: 24, alignment: .trailing)
-            Text(text)
-                .font(Fonts.font(m.font, m.fontSize)).foregroundStyle(p.ink)
-                .lineSpacing(Fonts.lineSpacing(m.spacing, m.fontSize))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 3).padding(.horizontal, 7)
-                .background(RoundedRectangle(cornerRadius: 7).fill(mark.flatMap { Highlights.of($0.color)?.fill(p) } ?? .clear))
-                .padding(.horizontal, -7)
+            if let second, wide {
+                HStack(alignment: .top, spacing: 18) { main; other(second) }
+            } else {
+                VStack(alignment: .leading, spacing: 6) { main; if let second { other(second) } }
+            }
         }
         .padding(.vertical, 5).padding(.trailing, 6)
         .background(RoundedRectangle(cornerRadius: 9).fill(selected ? p.sel : flash ? p.accent.opacity(0.12) : .clear).padding(.horizontal, -6))
+        .overlay(alignment: .leading) { if selected { Capsule().fill(p.accent).frame(width: 3).padding(.vertical, 8).offset(x: -6) } }
         .contentShape(Rectangle())
+    }
+    private var main: some View {
+        Text(text)
+            .font(Fonts.font(m.font, m.fontSize)).foregroundStyle(p.ink)
+            .lineSpacing(Fonts.lineSpacing(m.spacing, m.fontSize))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 3).padding(.horizontal, 7)
+            .background(RoundedRectangle(cornerRadius: 7).fill(mark.flatMap { Highlights.of($0.color)?.fill(p) } ?? .clear))
+            .padding(.horizontal, -7)
+    }
+    private func other(_ t: AttributedString) -> some View {
+        (Text(secondLabel + "  ").font(.system(size: max(9, m.fontSize * 0.5), weight: .semibold)).foregroundColor(p.accent) + Text(t))
+            .font(Fonts.font(m.font, m.fontSize * 0.86)).foregroundStyle(p.muted)
+            .lineSpacing(Fonts.lineSpacing(m.spacing, m.fontSize * 0.86))
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-/// The bar that rises when you tap a verse: highlight colours, take it off, and More for the full verse view.
+/// The bar that rises when you tap verses: highlight colours, take it off, copy, share, and More for the full verse view.
 struct HighlightBar: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
-    let verse: Int; let close: () -> Void; let more: () -> Void
+    let verses: [Int]; let close: () -> Void; let more: (Int) -> Void
+    @State private var copied = false
     var body: some View {
-        let current = m.mark(m.book, m.chapter, verse)?.color ?? ""
+        let colors = Set(verses.map { m.mark(m.book, m.chapter, $0)?.color ?? "" })
+        let current = colors.count == 1 ? colors.first! : ""
+        let anyColor = colors.contains { !$0.isEmpty }
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(Bible.ref(m.book, m.chapter, verse)).font(.system(size: 13, weight: .semibold)).foregroundStyle(p.muted)
+            HStack(spacing: 6) {
+                Text(HighlightBar.ref(m.book, m.chapter, verses)).font(.system(size: 13, weight: .semibold)).foregroundStyle(p.muted).lineLimit(1)
                 Spacer()
-                Button(action: more) { Text("More").font(.system(size: 14, weight: .semibold)).padding(.horizontal, 14).frame(height: 30).background(Capsule().fill(p.accent)).foregroundStyle(.white) }
+                Button { UIPasteboard.general.string = passage; copied = true } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 14)).frame(width: 34, height: 30) }
+                ShareLink(item: passage) { Image(systemName: "square.and.arrow.up").font(.system(size: 14)).frame(width: 34, height: 30) }
+                Button { more(verses[0]) } label: { Text("More").font(.system(size: 14, weight: .semibold)).padding(.horizontal, 14).frame(height: 30).background(Capsule().fill(p.accent)).foregroundStyle(.white) }
             }
+            .foregroundStyle(p.ink)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 10) {
                 ForEach(Highlights.all) { h in
-                    Button { m.setMark(m.book, m.chapter + 1, verse, color: current == h.id ? "" : h.id); close() } label: {
+                    Button { for v in verses { m.setMark(m.book, m.chapter + 1, v, color: current == h.id ? "" : h.id) }; close() } label: {
                         Circle().fill(h.swatch).frame(width: 32, height: 32)
                             .overlay(Circle().stroke(p.accent, lineWidth: current == h.id ? 2.5 : 0).padding(-4))
                     }.accessibilityLabel(h.name)
                 }
-                Button { m.setMark(m.book, m.chapter + 1, verse, color: ""); close() } label: {
+                Button { for v in verses { m.setMark(m.book, m.chapter + 1, v, color: "") }; close() } label: {
                     Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.muted).frame(width: 32, height: 32).background(Circle().fill(p.ink.opacity(0.07)))
-                }.disabled(current.isEmpty).opacity(current.isEmpty ? 0.35 : 1).accessibilityLabel("No highlight")
+                }.disabled(!anyColor).opacity(anyColor ? 1 : 0.35).accessibilityLabel("No highlight")
             }
         }
         .padding(16)
         .frame(maxWidth: 420)
         .background(RoundedRectangle(cornerRadius: 24).fill(p.card).shadow(color: .black.opacity(p.dark ? 0.45 : 0.16), radius: 20, y: 8))
         .padding(.horizontal, 12).padding(.bottom, 8)
+        .onChange(of: verses) { copied = false }
+    }
+    private var passage: String {
+        let text = verses.map { v in (verses.count > 1 ? "\(v) " : "") + VerseText.plain(Bible.verse(m.version, m.book, m.chapter, v)) }.joined(separator: " ")
+        return "“\(text)” \(HighlightBar.ref(m.book, m.chapter, verses)) (\(m.ver.abbr))"
+    }
+    /// "John 3:16–18, 20"
+    static func ref(_ b: Int, _ c: Int, _ vs: [Int]) -> String {
+        var parts: [String] = [], i = 0
+        while i < vs.count { var j = i; while j + 1 < vs.count, vs[j + 1] == vs[j] + 1 { j += 1 }; parts.append(i == j ? "\(vs[i])" : "\(vs[i])–\(vs[j])"); i = j + 1 }
+        return "\(Bible.names[b]) \(c + 1):" + parts.joined(separator: ", ")
     }
 }
 

@@ -9,7 +9,7 @@ struct MyBibleApp: App {
     @Environment(\.scenePhase) private var phase
     var body: some Scene {
         WindowGroup { Root().environment(model) }
-            .onChange(of: phase) { _, p in if p == .active { Task { await model.syncNow() } } }
+            .onChange(of: phase) { _, p in if p == .active { Task { await model.syncNow(); await model.cloudSync() } } else if p == .background { Task { await model.cloudSync() } } }
     }
 }
 
@@ -23,6 +23,6 @@ struct Root: View {
             .preferredColorScheme(m.theme == "auto" ? nil : (p.dark ? .dark : .light))
             .tint(p.accent)
             .task { _ = Bible.text(m.version) }   // warm up the current version
-            .task { while !Task.isCancelled { try? await Task.sleep(for: .seconds(60)); await m.syncNow() } }   // other devices' changes
+            .task { while !Task.isCancelled { try? await Task.sleep(for: .seconds(60)); await m.syncNow(); await m.cloudSync() } }   // other devices' changes
     }
 }

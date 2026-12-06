@@ -6,3 +6,5 @@ ePUB/
 __pycache__/
 # made from data/*.b64 by ios/make_data.py
 ios/MyBible/Bibles/
+# your own Bible copies (copyrighted): never commit
+ios/MyBible/Imported/

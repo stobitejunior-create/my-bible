@@ -105,4 +105,40 @@ enum VerseText {
         while let f = s.characters.first, f == " " { s.removeSubrange(s.startIndex..<s.index(afterCharacter: s.startIndex)) }
         return s
     }
+
+    // MARK: highlighted words
+    /// The verse as it reads on screen (no titles, no markup); word highlights are found in this.
+    static func shown(_ raw: String) -> String {
+        String(body(raw, Style(red: .clear, ink: .clear, faint: .clear, underline: .clear, showRed: false, strongs: false, godOnly: false)).characters)
+    }
+    /// Where the `i`th copy of `q` is in `s`.
+    static func find(_ s: String, _ q: String, _ i: Int) -> Range<String.Index>? {
+        guard !q.isEmpty else { return nil }
+        var from = s.startIndex, n = 0
+        while let r = s.range(of: q, range: from..<s.endIndex) { if n == i { return r }; n += 1; from = r.upperBound }
+        return nil
+    }
+    /// Words (runs of non-spaces) and where they are, for picking words to highlight.
+    static func words(_ s: String) -> [Range<String.Index>] {
+        var out: [Range<String.Index>] = [], i = s.startIndex
+        while i < s.endIndex {
+            while i < s.endIndex, s[i].isWhitespace { i = s.index(after: i) }
+            let a = i
+            while i < s.endIndex, !s[i].isWhitespace { i = s.index(after: i) }
+            if a < i { out.append(a..<i) }
+        }
+        return out
+    }
+    /// Paint word highlights onto styled verse text.
+    static func paint(_ a: AttributedString, _ words: [WordMark], _ color: (String) -> Color?) -> AttributedString {
+        guard !words.isEmpty else { return a }
+        var a = a; let s = String(a.characters)
+        for w in words {
+            guard let r = find(s, w.q, w.i), let col = color(w.c) else { continue }
+            let lo = s.distance(from: s.startIndex, to: r.lowerBound), n = s.distance(from: r.lowerBound, to: r.upperBound)
+            let start = a.characters.index(a.startIndex, offsetBy: lo), end = a.characters.index(start, offsetBy: n)
+            a[start..<end].backgroundColor = col
+        }
+        return a
+    }
 }

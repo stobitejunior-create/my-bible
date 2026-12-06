@@ -7,12 +7,23 @@
 import SwiftUI
 import Observation
 
-struct Mark: Equatable { var b: Int; var c: Int; var v: Int; var color: String; var note: String; var t: Double
-    var dict: [String: Any] { ["b": b, "c": c, "v": v, "color": color, "note": note, "t": t] }
-    init(b: Int, c: Int, v: Int, color: String = "", note: String = "", t: Double = Date().timeIntervalSince1970 * 1000) { self.b = b; self.c = c; self.v = v; self.color = color; self.note = note; self.t = t }
+/// Part of a verse highlighted: the words `q`, its `i`th time in the verse (0 = first), colour `c`.
+struct WordMark: Equatable, Hashable { var q: String; var i: Int; var c: String
+    var dict: [String: Any] { ["q": q, "i": i, "c": c] }
+}
+struct Mark: Equatable { var b: Int; var c: Int; var v: Int; var color: String; var note: String; var t: Double; var words: [WordMark] = []
+    var dict: [String: Any] {
+        var d: [String: Any] = ["b": b, "c": c, "v": v, "color": color, "note": note, "t": t]
+        if !words.isEmpty { d["words"] = words.map(\.dict) }
+        return d
+    }
+    var isEmpty: Bool { color.isEmpty && words.isEmpty && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    init(b: Int, c: Int, v: Int, color: String = "", note: String = "", t: Double = Date().timeIntervalSince1970 * 1000, words: [WordMark] = []) { self.b = b; self.c = c; self.v = v; self.color = color; self.note = note; self.t = t; self.words = words }
     init?(_ d: [String: Any]) {
         guard let b = d["b"] as? Int, let c = d["c"] as? Int, let v = d["v"] as? Int else { return nil }
-        self.init(b: b, c: c, v: v, color: d["color"] as? String ?? "", note: d["note"] as? String ?? "", t: (d["t"] as? Double) ?? Double(d["t"] as? Int ?? 0))
+        let w = (d["words"] as? [[String: Any]] ?? []).compactMap { x -> WordMark? in
+            guard let q = x["q"] as? String, let c = x["c"] as? String else { return nil }; return WordMark(q: q, i: x["i"] as? Int ?? 0, c: c) }
+        self.init(b: b, c: c, v: v, color: d["color"] as? String ?? "", note: d["note"] as? String ?? "", t: (d["t"] as? Double) ?? Double(d["t"] as? Int ?? 0), words: w)
     }
 }
 struct Spot: Equatable, Hashable { var b: Int; var c: Int; var v: Int; var t: Double }
@@ -32,10 +43,16 @@ final class AppModel {
     var strongs = UserDefaults.standard.object(forKey: "strongs") as? Bool ?? true { didSet { save("strongs", strongs) } }
     var godOnly = UserDefaults.standard.object(forKey: "godOnly") as? Bool ?? false { didSet { save("godOnly", godOnly) } }
     var paragraphs = UserDefaults.standard.object(forKey: "paragraphs") as? Bool ?? false { didSet { save("paragraphs", paragraphs) } }
+    var fullScreen = UserDefaults.standard.object(forKey: "fullScreen") as? Bool ?? false { didSet { save("fullScreen", fullScreen) } }
+    /// A second version shown with each verse ("" = off)
+    var compare = UserDefaults.standard.string(forKey: "compare") ?? "" { didSet { save("compare", compare) } }
+    var speechRate = UserDefaults.standard.object(forKey: "speechRate") as? Double ?? 1 { didSet { save("speechRate", speechRate) } }
 
     var marks: [String: Mark] = [:]
     var bookmarks: [Spot] = []
+    var bookmarksT: Double = 0          // when the bookmarks list last changed
     var history: [Spot] = []
+    var tomb: [String: Double] = [:]    // highlights/notes taken off, and when (so other devices take them off too)
     // sync
     var session: [String: Any]? = nil      // {access, refresh, exp, email}
     var outbox: [String: [String: Any]] = [:]
@@ -71,12 +88,12 @@ final class AppModel {
     var now: Double { Date().timeIntervalSince1970 * 1000 }
 
     // MARK: highlights, notes, bookmarks
-    func setMark(_ b: Int, _ c1: Int, _ v: Int, color: String? = nil, note: String? = nil) {
+    func setMark(_ b: Int, _ c1: Int, _ v: Int, color: String? = nil, note: String? = nil, words: [WordMark]? = nil) {
         let k = Self.key(b, c1, v)
         var m = marks[k] ?? Mark(b: b, c: c1, v: v)
-        if let color { m.color = color }; if let note { m.note = note }; m.t = now
-        if m.color.isEmpty && m.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { marks[k] = nil; put(k, nil) }
-        else { marks[k] = m; put(k, m.dict) }
+        if let color { m.color = color }; if let note { m.note = note }; if let words { m.words = words }; m.t = now
+        if m.isEmpty { if marks[k] != nil { tomb[k] = now }; marks[k] = nil; put(k, nil) }
+        else { marks[k] = m; tomb[k] = nil; put(k, m.dict) }
         persist()
     }
     func isBookmarked(_ b: Int, _ c1: Int, _ v: Int) -> Bool { bookmarks.contains { $0.b == b && $0.c == c1 && $0.v == v } }
@@ -84,6 +101,7 @@ final class AppModel {
         let on: Bool
         if let i = bookmarks.firstIndex(where: { $0.b == b && $0.c == c1 && $0.v == v }) { bookmarks.remove(at: i); on = false }
         else { bookmarks.insert(Spot(b: b, c: c1, v: v, t: now), at: 0); on = true }
+        bookmarksT = now
         put("x-bookmarks", ["list": bookmarks.map { ["b": $0.b, "c": $0.c, "v": $0.v, "t": $0.t] }]); persist()
         return on
     }
@@ -99,6 +117,7 @@ final class AppModel {
             "marks": marks.mapValues { $0.dict },
             "bookmarks": bookmarks.map { ["b": $0.b, "c": $0.c, "v": $0.v, "t": $0.t] },
             "history": history.map { ["b": $0.b, "c": $0.c, "t": $0.t] },
+            "bookmarksT": bookmarksT, "tomb": tomb,
             "session": session ?? NSNull(), "outbox": outbox, "syncLast": syncLast, "syncAt": syncAt,
         ]
         if let d = try? JSONSerialization.data(withJSONObject: s) { try? d.write(to: stateURL, options: .atomic) }
@@ -108,6 +127,8 @@ final class AppModel {
         for (k, v) in s["marks"] as? [String: [String: Any]] ?? [:] { if let m = Mark(v) { marks[k] = m } }
         bookmarks = Self.spots(s["bookmarks"])
         history = Self.spots(s["history"])
+        bookmarksT = s["bookmarksT"] as? Double ?? 0
+        tomb = s["tomb"] as? [String: Double] ?? [:]
         session = s["session"] as? [String: Any]
         outbox = s["outbox"] as? [String: [String: Any]] ?? [:]
         syncLast = s["syncLast"] as? String ?? syncLast
@@ -129,6 +150,7 @@ final class AppModel {
     /// Queue a change for the other devices (nil = deleted).
     func put(_ id: String, _ data: [String: Any]?) {
         outbox[id] = data.map { ["data": $0] } ?? ["deleted": true, "data": [String: Any]()]
+        cloudSoon()
         guard syncOn else { return }
         pushTask?.cancel()
         pushTask = Task { try? await Task.sleep(for: .seconds(1.5)); if !Task.isCancelled { await syncNow() } }
@@ -221,13 +243,103 @@ final class AppModel {
             if id.hasPrefix("m-") {
                 if first, let mine = marks[id], (d == nil || mine.t > (Mark(d!)?.t ?? 0)) { outbox[id] = ["data": mine.dict]; continue }
                 marks[id] = d.flatMap { Mark($0) }
+                if marks[id] == nil { tomb[id] = now }
             } else if id == "x-bookmarks" {
                 let theirs = Self.spots(d?["list"])
+                bookmarksT = now
                 bookmarks = first ? theirs + bookmarks.filter { x in !theirs.contains { $0.b == x.b && $0.c == x.c && $0.v == x.v } } : theirs
             } else if id == "x-history" {
                 let theirs = Self.spots(d?["list"])
                 history = Array((history + theirs).sorted { $0.t > $1.t }.reduce(into: [Spot]()) { acc, s in if acc.last.map({ $0.b != s.b || $0.c != s.c }) ?? true { acc.append(s) } }.prefix(100))
             }
         }
+    }
+
+    // MARK: iCloud Drive
+    // A free Apple ID can't use Apple's iCloud database, so the app keeps "My Bible.json" in an iCloud Drive folder you
+    // pick (Files). Every device that picks the same folder shares it; each highlight and note keeps the newest change.
+    var cloudFolder = UserDefaults.standard.string(forKey: "cloudFolder") ?? ""
+    var cloudAt: Double = 0
+    var cloudError = ""
+    var cloudOn: Bool { !cloudFolder.isEmpty }
+    @ObservationIgnored private var cloudTask: Task<Void, Never>?
+    @ObservationIgnored private var cloudBusy = false
+    static let cloudFile = "My Bible.json"
+
+    @MainActor func setCloudFolder(_ url: URL) {
+        let ok = url.startAccessingSecurityScopedResource(); defer { if ok { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let d = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+            UserDefaults.standard.set(d, forKey: "cloudBookmark")
+            cloudFolder = url.lastPathComponent; save("cloudFolder", cloudFolder); cloudError = ""
+            Task { await cloudSync() }
+        } catch { cloudError = "Couldn’t use that folder: \(error.localizedDescription)" }
+    }
+    @MainActor func cloudOff() { cloudFolder = ""; save("cloudFolder", ""); UserDefaults.standard.removeObject(forKey: "cloudBookmark"); cloudAt = 0; cloudError = "" }
+    private func cloudURL() -> URL? {
+        guard let d = UserDefaults.standard.data(forKey: "cloudBookmark") else { return nil }
+        var stale = false
+        guard let u = try? URL(resolvingBookmarkData: d, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) else { return nil }
+        if stale, let nd = try? u.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) { UserDefaults.standard.set(nd, forKey: "cloudBookmark") }
+        return u
+    }
+    private func cloudSoon() {
+        guard cloudOn else { return }
+        cloudTask?.cancel()
+        cloudTask = Task { @MainActor in try? await Task.sleep(for: .seconds(2)); if !Task.isCancelled { await cloudSync() } }
+    }
+    /// Read the folder's file, take in anything newer, write the result back.
+    @MainActor func cloudSync() async {
+        guard cloudOn, !cloudBusy, let dir = cloudURL() else { return }
+        cloudBusy = true; defer { cloudBusy = false }
+        let file = dir.appendingPathComponent(Self.cloudFile)
+        let theirs: Data? = await Task.detached { Self.coordinated(dir) { () -> Data? in
+            try? FileManager.default.startDownloadingUbiquitousItem(at: file)
+            var out: Data?, err: NSError?
+            NSFileCoordinator().coordinate(readingItemAt: file, options: [], error: &err) { u in out = try? Data(contentsOf: u) }
+            return out
+        } }.value
+        if let theirs, let j = try? JSONSerialization.jsonObject(with: theirs) as? [String: Any] { merge(j) }
+        let doc: [String: Any] = [
+            "app": "My Bible", "v": 1, "t": now,
+            "marks": marks.mapValues { $0.dict }, "tomb": tomb,
+            "bookmarks": bookmarks.map { ["b": $0.b, "c": $0.c, "v": $0.v, "t": $0.t] }, "bookmarksT": bookmarksT,
+            "history": history.prefix(100).map { ["b": $0.b, "c": $0.c, "t": $0.t] },
+        ]
+        guard let out = try? JSONSerialization.data(withJSONObject: doc, options: [.sortedKeys]) else { return }
+        let wrote: String? = await Task.detached { Self.coordinated(dir) { () -> String? in
+            var err: NSError?, fail: String?
+            NSFileCoordinator().coordinate(writingItemAt: file, options: .forReplacing, error: &err) { u in
+                do { try out.write(to: u, options: .atomic) } catch { fail = error.localizedDescription }
+            }
+            return fail ?? err?.localizedDescription
+        } }.value
+        if let wrote { cloudError = wrote } else { cloudError = ""; cloudAt = now }
+        persist()
+    }
+    nonisolated private static func coordinated<T>(_ dir: URL, _ f: () -> T) -> T {
+        let ok = dir.startAccessingSecurityScopedResource(); defer { if ok { dir.stopAccessingSecurityScopedResource() } }
+        return f()
+    }
+    /// Take in another device's file: the newest change to each verse wins.
+    private func merge(_ j: [String: Any]) {
+        var changed = false
+        for (k, d) in j["marks"] as? [String: [String: Any]] ?? [:] {
+            guard let x = Mark(d) else { continue }
+            if x.t > max(marks[k]?.t ?? 0, tomb[k] ?? 0) { marks[k] = x; tomb[k] = nil; put(k, x.dict); changed = true }
+        }
+        for (k, t) in j["tomb"] as? [String: Double] ?? [:] where t > max(marks[k]?.t ?? 0, tomb[k] ?? 0) {
+            let had = marks[k] != nil; marks[k] = nil; tomb[k] = t
+            if had { put(k, nil); changed = true }
+        }
+        if let bt = j["bookmarksT"] as? Double, bt > bookmarksT {
+            bookmarks = Self.spots(j["bookmarks"]); bookmarksT = bt; changed = true
+            put("x-bookmarks", ["list": bookmarks.map { ["b": $0.b, "c": $0.c, "v": $0.v, "t": $0.t] }])
+        }
+        let theirs = Self.spots(j["history"])
+        if !theirs.isEmpty {
+            history = Array((history + theirs).sorted { $0.t > $1.t }.reduce(into: [Spot]()) { acc, s in if !acc.contains(where: { $0.b == s.b && $0.c == s.c && abs($0.t - s.t) < 1 }) && (acc.last.map { $0.b != s.b || $0.c != s.c } ?? true) { acc.append(s) } }.prefix(100))
+        }
+        if changed { persist() }
     }
 }

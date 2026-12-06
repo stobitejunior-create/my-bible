@@ -12,13 +12,23 @@ enum Bible {
     static func isNT(_ b: Int) -> Bool { b >= 39 }
 
     struct Version: Identifiable, Hashable { let id: String; let abbr: String; let name: String; let marked: Bool; let strongs: Bool }
-    static let versions = [
+    /// The five free versions built in, then your own copies (Imported/, made by ios/import_versions.mjs; never published).
+    static let builtIn = [
         Version(id: "kjv", abbr: "KJV", name: "King James Version", marked: true, strongs: true),
         Version(id: "bsb", abbr: "BSB", name: "Berean Standard Bible", marked: true, strongs: true),
         Version(id: "web", abbr: "WEB", name: "World English Bible", marked: true, strongs: false),
         Version(id: "asv", abbr: "ASV", name: "American Standard Version", marked: false, strongs: false),
         Version(id: "blb", abbr: "BLB", name: "Berean Literal Bible", marked: false, strongs: false),
     ]
+    static let imported: [Version] = {
+        guard let u = Bundle.main.url(forResource: "versions", withExtension: "json"), let d = try? Data(contentsOf: u),
+              let list = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] else { return [] }
+        return list.compactMap { x in
+            guard let id = x["id"] as? String, let abbr = x["abbr"] as? String else { return nil }
+            return Version(id: id, abbr: abbr, name: x["name"] as? String ?? abbr, marked: x["marked"] as? Bool ?? false, strongs: false)
+        }.sorted { $0.abbr < $1.abbr }
+    }()
+    static let versions = builtIn + imported
     static func version(_ id: String) -> Version { versions.first { $0.id == id } ?? versions[0] }
 
     private static var cache: [String: [[[String]]]] = [:]
@@ -39,7 +49,7 @@ enum Bible {
     static let xrefs: [[[String]]] = (load("xref") as? [[[String]]]) ?? []
 
     private static func load(_ name: String) -> Any? {
-        guard let u = Bundle.main.url(forResource: name, withExtension: "json.z", subdirectory: "Bibles") ?? Bundle.main.url(forResource: name, withExtension: "json.z"),
+        guard let u = Bundle.main.url(forResource: name, withExtension: "json.z") ?? Bundle.main.url(forResource: name, withExtension: "json.z", subdirectory: "Bibles") ?? Bundle.main.url(forResource: name, withExtension: "json.z", subdirectory: "Imported"),
               let z = try? Data(contentsOf: u), let d = try? (z as NSData).decompressed(using: .zlib) as Data else { return nil }
         return try? JSONSerialization.jsonObject(with: d)
     }

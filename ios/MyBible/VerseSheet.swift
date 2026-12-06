@@ -1,5 +1,5 @@
-// "More" on a verse: highlight, note, bookmark, copy, Strong's for each word, the verse in the other versions,
-// and cross references.
+// "More" on a verse: highlight the verse or just some words, note, bookmark, copy, image, listen, Strong's for each
+// word, the verse in the other versions, and cross references.
 
 import SwiftUI
 
@@ -10,7 +10,11 @@ struct VerseSheet: View {
     let verse: Int
     let open: (Int, Int, Int?) -> Void
     let strongs: (String, String) -> Void
+    var image: (String, String) -> Void = { _, _ in }
+    var listen: (Int) -> Void = { _ in }
     @State private var note = ""
+    @State private var picked: Set<Int> = []     // words picked for a word highlight
+    @State private var allVersions = false
     @State private var saved = false
     @State private var noteTask: Task<Void, Never>?
     @State private var copied = false
@@ -34,6 +38,8 @@ struct VerseSheet: View {
                         }.accessibilityLabel("No highlight")
                     }
 
+                    wordsSection(raw: raw, mk: mk, b: b, c: c)
+
                     label("Note")
                     TextEditor(text: $note)
                         .font(.system(size: 16)).scrollContentBackground(.hidden).frame(minHeight: 100)
@@ -48,6 +54,11 @@ struct VerseSheet: View {
                         Button { m.toggleBookmark(b, c + 1, verse) } label: { Label(m.isBookmarked(b, c + 1, verse) ? "Bookmarked" : "Bookmark", systemImage: m.isBookmarked(b, c + 1, verse) ? "bookmark.fill" : "bookmark") }
                         Button { UIPasteboard.general.string = "“\(VerseText.plain(raw))” \(Bible.ref(b, c, verse)) (\(m.ver.abbr))"; copied = true } label: { Label(copied ? "Copied" : "Copy", systemImage: "doc.on.doc") }
                         ShareLink(item: "“\(VerseText.plain(raw))” \(Bible.ref(b, c, verse)) (\(m.ver.abbr))") { Label("Share", systemImage: "square.and.arrow.up") }
+                    }
+                    .buttonStyle(PillStyle(p: p)).labelStyle(.titleAndIcon).padding(.top, 8)
+                    HStack(spacing: 8) {
+                        Button { image(VerseText.plain(raw), "\(Bible.ref(b, c, verse)) \(m.ver.abbr)") } label: { Label("Image", systemImage: "photo") }
+                        Button { listen(verse) } label: { Label("Listen from here", systemImage: "headphones") }
                     }
                     .buttonStyle(PillStyle(p: p)).labelStyle(.titleAndIcon).padding(.top, 8)
 
@@ -65,7 +76,8 @@ struct VerseSheet: View {
                     }
 
                     label("Other versions")
-                    ForEach(Bible.versions.filter { $0.id != m.version }) { v in
+                    let others = Bible.versions.filter { $0.id != m.version && !Bible.verse($0.id, b, c, verse).isEmpty }
+                    ForEach(allVersions ? others : Array(others.prefix(4))) { v in
                         let t = VerseText.plain(Bible.verse(v.id, b, c, verse))
                         if !t.isEmpty {
                             VStack(alignment: .leading, spacing: 3) {
@@ -73,6 +85,9 @@ struct VerseSheet: View {
                                 Text(t).font(Fonts.font(m.font, 15)).foregroundStyle(p.muted).lineSpacing(3)
                             }.padding(.vertical, 6)
                         }
+                    }
+                    if others.count > 4 {
+                        Button { withAnimation { allVersions.toggle() } } label: { Text(allVersions ? "Show fewer" : "Show all \(others.count) versions").font(.system(size: 14, weight: .medium)) }.padding(.top, 4)
                     }
 
                     let xr = xrefs(b, c, verse)
@@ -96,6 +111,64 @@ struct VerseSheet: View {
         }
         .tint(p.accent)
     }
+    // MARK: word highlights
+    @ViewBuilder private func wordsSection(raw: String, mk: Mark?, b: Int, c: Int) -> some View {
+        let text = VerseText.shown(raw)
+        let words = VerseText.words(text)
+        let marked = wordColors(text, words, mk?.words ?? [])
+        label("Highlight words")
+        Text(picked.isEmpty ? "Tap the words you want, then a colour." : "\(picked.count) \(picked.count == 1 ? "word" : "words") picked").font(.system(size: 12.5)).foregroundStyle(p.faint).padding(.bottom, 8)
+        FlowLayout(spacing: 4) {
+            ForEach(words.indices, id: \.self) { i in
+                Button { if picked.contains(i) { picked.remove(i) } else { picked.insert(i) } } label: {
+                    Text(text[words[i]]).font(Fonts.font(m.font, 17)).foregroundStyle(p.ink).padding(.horizontal, 4).padding(.vertical, 3)
+                        .background(RoundedRectangle(cornerRadius: 5).fill(marked[i].flatMap { Highlights.of($0)?.fill(p) } ?? .clear))
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(p.accent, lineWidth: picked.contains(i) ? 1.5 : 0))
+                }.buttonStyle(.plain)
+            }
+        }
+        if !picked.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(Highlights.all) { h in
+                        Button { setWords(text, words, mk, color: h.id, b: b, c: c) } label: { Circle().fill(h.swatch).frame(width: 30, height: 30) }.accessibilityLabel(h.name)
+                    }
+                    Button { setWords(text, words, mk, color: "", b: b, c: c) } label: {
+                        Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(p.muted).frame(width: 30, height: 30).background(Circle().fill(p.ink.opacity(0.07)))
+                    }.accessibilityLabel("Take the highlight off these words")
+                }.padding(.vertical, 8)
+            }
+        } else if !(mk?.words ?? []).isEmpty {
+            Button("Clear word highlights") { m.setMark(b, c + 1, verse, words: []) }.font(.system(size: 13.5)).padding(.top, 8)
+        }
+    }
+    /// The colour on each word of the verse.
+    private func wordColors(_ text: String, _ words: [Range<String.Index>], _ marks: [WordMark]) -> [String?] {
+        var out = [String?](repeating: nil, count: words.count)
+        for w in marks { if let r = VerseText.find(text, w.q, w.i) { for (i, x) in words.enumerated() where x.overlaps(r) { out[i] = w.c } } }
+        return out
+    }
+    /// Colour the picked words (each unbroken run becomes one highlight), or take the colour off them.
+    private func setWords(_ text: String, _ words: [Range<String.Index>], _ mk: Mark?, color: String, b: Int, c: Int) {
+        // what's on each word now, with the picked ones changed
+        var cols = wordColors(text, words, mk?.words ?? [])
+        for i in picked { cols[i] = color.isEmpty ? nil : color }
+        // rebuild the list from runs of the same colour
+        var out: [WordMark] = [], i = 0
+        while i < cols.count {
+            guard let col = cols[i] else { i += 1; continue }
+            var j = i; while j + 1 < cols.count, cols[j + 1] == col { j += 1 }
+            let r = words[i].lowerBound..<words[j].upperBound
+            let q = String(text[r])
+            var n = 0, from = text.startIndex
+            while let f = text.range(of: q, range: from..<text.endIndex), f.lowerBound < r.lowerBound { n += 1; from = f.upperBound }
+            out.append(WordMark(q: q, i: n, c: col))
+            i = j + 1
+        }
+        m.setMark(b, c + 1, verse, words: out)
+        picked = []
+    }
+
     private func label(_ s: String) -> some View { Text(s).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.muted).padding(.top, 20).padding(.bottom, 8) }
 
     struct XRef { let b: Int; let c: Int; let v: Int; let label: String; let text: String }
@@ -166,48 +239,72 @@ struct FlowLayout: Layout {
     }
 }
 
-/// Books, then chapters.
+/// Books, then chapters, then verses.
 struct BookPicker: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
     @Environment(\.dismiss) private var dismiss
-    let pick: (Int, Int) -> Void
+    let pick: (Int, Int, Int?) -> Void
     @State private var book: Int? = nil
+    @State private var chapter: Int? = nil
+    @State private var filter = ""
     var body: some View {
         NavigationStack {
             ScrollView {
-                if let b = book {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 54), spacing: 8)], spacing: 8) {
-                        ForEach(0..<Bible.chapters(b), id: \.self) { c in
-                            Button { pick(b, c) } label: {
-                                Text("\(c + 1)").font(.system(size: 16, weight: b == m.book && c == m.chapter ? .bold : .regular)).monospacedDigit()
-                                    .frame(maxWidth: .infinity, minHeight: 46).background(RoundedRectangle(cornerRadius: 10).fill(b == m.book && c == m.chapter ? p.accent.opacity(0.18) : p.ink.opacity(0.05)))
-                                    .foregroundStyle(p.ink)
-                            }
-                        }
+                if let b = book, let c = chapter {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Button { pick(b, c, nil) } label: { Label("Read all of \(Bible.ref(b, c))", systemImage: "book").frame(maxWidth: .infinity) }.buttonStyle(PillStyle(p: p, primary: true))
+                        grid(Bible.chapter("kjv", b, c).count, current: b == m.book && c == m.chapter ? -1 : -2) { v in pick(b, c, v + 1) }
                     }.padding(16)
+                } else if let b = book {
+                    grid(Bible.chapters(b), current: b == m.book ? m.chapter : -2) { c in chapter = c }.padding(16)
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
-                        section("Old Testament", 0..<39)
-                        section("New Testament", 39..<66)
+                        let f = filter.lowercased().replacingOccurrences(of: " ", with: "")
+                        let ot = (0..<39).filter { matches($0, f) }, nt = (39..<66).filter { matches($0, f) }
+                        if !ot.isEmpty { section("Old Testament", ot) }
+                        if !nt.isEmpty { section("New Testament", nt) }
                     }.padding(16)
                 }
             }
             .background(p.side)
-            .navigationTitle(book.map { Bible.names[$0] } ?? "Books").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(chapter.map { Bible.ref(book!, $0) } ?? book.map { Bible.names[$0] } ?? "Books").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if book != nil { ToolbarItem(placement: .cancellationAction) { Button { book = nil } label: { Label("Books", systemImage: "chevron.left") } } }
+                if book != nil { ToolbarItem(placement: .cancellationAction) { Button { if chapter != nil { chapter = nil } else { book = nil } } label: { Label("Back", systemImage: "chevron.left") } } }
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+            .safeAreaInset(edge: .top) {
+                if book == nil {
+                    TextField("Find a book", text: $filter).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .padding(.horizontal, 12).frame(height: 38).background(RoundedRectangle(cornerRadius: 10).fill(p.ink.opacity(0.06)))
+                        .padding(.horizontal, 16).padding(.top, 6)
+                        .onSubmit { let f = filter.lowercased().replacingOccurrences(of: " ", with: ""); if let b = (0..<66).first(where: { matches($0, f) }) { open(b) } }
+                }
             }
         }
         .tint(p.accent)
     }
-    private func section(_ t: String, _ r: Range<Int>) -> some View {
+    private func matches(_ b: Int, _ f: String) -> Bool {
+        f.isEmpty || Bible.names[b].lowercased().replacingOccurrences(of: " ", with: "").hasPrefix(f) || Bible.short[b].lowercased().replacingOccurrences(of: " ", with: "").hasPrefix(f)
+    }
+    private func open(_ b: Int) { book = b; chapter = Bible.chapters(b) == 1 ? 0 : nil }
+    private func grid(_ n: Int, current: Int, _ tap: @escaping (Int) -> Void) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 54), spacing: 8)], spacing: 8) {
+            ForEach(0..<n, id: \.self) { i in
+                Button { tap(i) } label: {
+                    Text("\(i + 1)").font(.system(size: 16, weight: i == current ? .bold : .regular)).monospacedDigit()
+                        .frame(maxWidth: .infinity, minHeight: 46).background(RoundedRectangle(cornerRadius: 10).fill(i == current ? p.accent.opacity(0.18) : p.ink.opacity(0.05)))
+                        .foregroundStyle(p.ink)
+                }
+            }
+        }
+    }
+    private func section(_ t: String, _ r: [Int]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(t).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.muted).padding(.top, 8)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 8)], spacing: 8) {
-                ForEach(Array(r), id: \.self) { b in
-                    Button { if Bible.chapters(b) == 1 { pick(b, 0) } else { book = b } } label: {
+                ForEach(r, id: \.self) { b in
+                    Button { open(b) } label: {
                         Text(Bible.short[b]).font(.system(size: 14, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
                             .frame(maxWidth: .infinity, minHeight: 44).foregroundStyle(p.ink)
                             .background(RoundedRectangle(cornerRadius: 10).fill(b == m.book ? p.accent.opacity(0.18) : (Bible.isNT(b) ? p.accent.opacity(0.07) : p.ink.opacity(0.05))))
@@ -222,29 +319,38 @@ struct VersionPicker: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
     @Environment(\.dismiss) private var dismiss
+    var compare = false
     var body: some View {
         @Bindable var m = m
         NavigationStack {
             List {
-                ForEach(Bible.versions) { v in
-                    Button { m.version = v.id; dismiss() } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(v.abbr).font(.system(size: 15, weight: .semibold)).foregroundStyle(p.ink)
-                                Text(v.name).font(.system(size: 13)).foregroundStyle(p.muted)
-                            }
-                            Spacer()
-                            if v.id == m.version { Image(systemName: "checkmark").foregroundStyle(p.accent) }
-                        }
-                    }
-                    .listRowBackground(p.card)
+                if compare {
+                    Button { m.compare = ""; dismiss() } label: { row("Off", "No second version", m.compare.isEmpty) }.listRowBackground(p.card)
+                }
+                Section("Free versions") { ForEach(Bible.builtIn) { v in item(v) } }
+                if !Bible.imported.isEmpty {
+                    Section { ForEach(Bible.imported) { v in item(v) } } header: { Text("Your versions") } footer: { Text("Your own copies, on this device only.") }
                 }
             }
             .scrollContentBackground(.hidden).background(p.side)
-            .navigationTitle("Version").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(compare ? "Show alongside" : "Version").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
         .tint(p.accent)
+    }
+    private func item(_ v: Bible.Version) -> some View {
+        Button { if compare { m.compare = v.id } else { m.version = v.id }; dismiss() } label: { row(v.abbr, v.name, (compare ? m.compare : m.version) == v.id) }
+            .listRowBackground(p.card)
+    }
+    private func row(_ a: String, _ n: String, _ on: Bool) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(a).font(.system(size: 15, weight: .semibold)).foregroundStyle(p.ink)
+                Text(n).font(.system(size: 13)).foregroundStyle(p.muted)
+            }
+            Spacer()
+            if on { Image(systemName: "checkmark").foregroundStyle(p.accent) }
+        }
     }
 }

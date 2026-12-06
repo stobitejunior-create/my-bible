@@ -6,6 +6,7 @@ struct SettingsSheet: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
     @Environment(\.dismiss) private var dismiss
+    @State private var pickCompare = false
     var body: some View {
         @Bindable var m = m
         NavigationStack {
@@ -23,14 +24,21 @@ struct SettingsSheet: View {
                     Picker("Line spacing", selection: $m.spacing) { ForEach(Fonts.spacing, id: \.id) { Text($0.name).tag($0.id) } }.pickerStyle(.segmented)
                 }
                 Section {
+                    Toggle("Full screen", isOn: $m.fullScreen)
+                    Button { pickCompare = true } label: {
+                        LabeledContent("Show alongside", value: m.compare.isEmpty ? "Off" : Bible.version(m.compare).abbr).foregroundStyle(p.ink)
+                    }
+                } footer: { Text("Full screen hides the bars and the clock; scroll up a little or tap the chapter heading for the way out. Show alongside puts a second version under each verse (side by side on iPad).") }
+                Section {
                     Toggle("Red letters", isOn: $m.redLetters)
                     Toggle("God’s words only", isOn: $m.godOnly)
                     Toggle("Strong’s underlines", isOn: $m.strongs)
-                } footer: { Text("Red letters and God’s words are in the KJV, BSB and WEB. Strong’s numbers are in the KJV and BSB.") }
+                } footer: { Text("Red letters and God’s words are in most versions. Strong’s underlines are in the KJV and BSB; in other versions, More on a verse shows the KJV’s Strong’s words.") }
             }
             .scrollContentBackground(.hidden).background(p.side)
             .navigationTitle("Reading").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .sheet(isPresented: $pickCompare) { VersionPicker(compare: true).environment(\.palette, p) }
         }
         .tint(p.accent)
     }
@@ -94,17 +102,31 @@ struct MenuSheet: View {
     @Environment(\.palette) private var p
     @Environment(\.dismiss) private var dismiss
     let go: (ReaderView.Sheet) -> Void
+    let open: (Int, Int, Int?) -> Void
     var body: some View {
+        let (vb, vc, vv) = VerseOfDay.today()
         NavigationStack {
             List {
+                Section("Verse of the day") {
+                    Button { open(vb, vc, vv) } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(VerseText.plain(Bible.verse(m.version, vb, vc, vv))).font(Fonts.font(m.font, 17)).foregroundStyle(p.ink).multilineTextAlignment(.leading)
+                            Text("\(Bible.ref(vb, vc, vv)) · \(m.ver.abbr)").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(p.accent)
+                        }.padding(.vertical, 4)
+                    }.listRowBackground(p.card)
+                }
                 Section {
                     row("Highlights and notes", "highlighter", "\(m.marks.count)") { go(.marks) }
                     row("Bookmarks", "bookmark", "\(m.bookmarks.count)") { go(.bookmarks) }
                     row("History", "clock.arrow.circlepath", "") { go(.history) }
                 }
                 Section {
+                    row("Full screen", "arrow.up.left.and.arrow.down.right", m.fullScreen ? "On" : "Off") { m.fullScreen.toggle(); dismiss() }
+                }
+                Section {
+                    row("iCloud Drive", "icloud", m.cloudOn ? "On" : "Off") { go(.icloud) }
                     row("Sync", "arrow.triangle.2.circlepath", m.syncOn ? "On" : "Off") { go(.sync) }
-                } footer: { Text("Keeps highlights, notes and bookmarks the same as the Mac app and the phone site.") }
+                } footer: { Text("iCloud Drive keeps your highlights, notes and bookmarks the same on your iPhone and iPad. Sync also keeps them the same as the Mac app and the phone site.") }
             }
             .scrollContentBackground(.hidden).background(p.side)
             .navigationTitle("My Bible").navigationBarTitleDisplayMode(.inline)
@@ -250,5 +272,40 @@ struct SyncView: View {
             }
             busy = false
         }
+    }
+}
+
+/// Save highlights, notes and bookmarks in an iCloud Drive folder, so the iPhone and iPad share them.
+struct CloudView: View {
+    @Environment(AppModel.self) private var m
+    @Environment(\.palette) private var p
+    @Environment(\.dismiss) private var dismiss
+    @State private var picking = false
+    var body: some View {
+        NavigationStack {
+            Form {
+                if m.cloudOn {
+                    Section {
+                        LabeledContent("Folder", value: m.cloudFolder)
+                        LabeledContent("Saved", value: m.cloudAt > 0 ? Date(timeIntervalSince1970: m.cloudAt / 1000).formatted(.relative(presentation: .named)) : "Not yet")
+                        if !m.cloudError.isEmpty { Text(m.cloudError).foregroundStyle(.red).font(.system(size: 13)) }
+                    } footer: { Text("Your highlights, notes and bookmarks are in “\(AppModel.cloudFile)” in this folder. Pick the same folder on your other iPhone or iPad.") }
+                    Section {
+                        Button("Save now") { Task { await m.cloudSync() } }
+                        Button("Pick another folder") { picking = true }
+                        Button("Stop saving to iCloud", role: .destructive) { m.cloudOff() }
+                    }
+                } else {
+                    Section {
+                        Button { picking = true } label: { Label("Choose an iCloud Drive folder", systemImage: "folder.badge.plus") }
+                    } footer: { Text("Pick (or make) a folder in iCloud Drive, such as “My Bible”. The app keeps your highlights, notes and bookmarks there, and your iPhone and iPad stay the same when they both use that folder.") }
+                }
+            }
+            .scrollContentBackground(.hidden).background(p.side)
+            .navigationTitle("iCloud Drive").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { r in if case .success(let u) = r { m.setCloudFolder(u) } }
+        }
+        .tint(p.accent)
     }
 }

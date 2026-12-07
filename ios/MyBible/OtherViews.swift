@@ -167,8 +167,8 @@ struct MarksView: View {
                     Button { open(mk.b, mk.c - 1, mk.v) } label: {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(Bible.ref(mk.b, mk.c - 1, mk.v)).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(p.muted)
-                            Text(VerseText.plain(Bible.verse(m.version, mk.b, mk.c - 1, mk.v))).font(Fonts.font(m.font, 16)).foregroundStyle(p.ink)
-                                .padding(.horizontal, 5).padding(.vertical, 2).background(RoundedRectangle(cornerRadius: 5).fill(Highlights.of(mk.color)?.fill(p) ?? .clear)).padding(.horizontal, -5)
+                            VerseText.wordText(AttributedString(VerseText.plain(Bible.verse(m.version, mk.b, mk.c - 1, mk.v)))).font(Fonts.font(m.font, 16)).foregroundStyle(p.ink).lineSpacing(4)
+                                .textRenderer(WordRenderer(box: WordBox(), whole: Highlights.of(mk.color)?.fill(p), fills: [:], sel: nil, selColor: .clear))
                                 .multilineTextAlignment(.leading)
                             if !mk.note.isEmpty { Text(mk.note).font(.system(size: 13.5)).foregroundStyle(p.muted).padding(.leading, 10).overlay(alignment: .leading) { Rectangle().fill(p.line).frame(width: 2) } }
                         }

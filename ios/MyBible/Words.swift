@@ -27,6 +27,7 @@ final class WordMap {
 
 struct WordRenderer: TextRenderer {
     let box: WordBox
+    var whole: Color? = nil        // the verse's own highlight: follows the text line by line
     let fills: [Int: Color]
     let sel: ClosedRange<Int>?
     let selColor: Color
@@ -45,6 +46,7 @@ struct WordRenderer: TextRenderer {
             }
             flush()
         }
+        if let whole { paint(Array(rects.keys), whole) }
         var byColor: [String: (Color, [Int])] = [:]
         for (i, c) in fills { let k = "\(c)"; byColor[k, default: (c, [])].1.append(i) }
         for (_, v) in byColor { paint(v.1, v.0) }

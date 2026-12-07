@@ -368,14 +368,12 @@ struct VerseRow: View {
         VerseText.wordText(text)
             .font(Fonts.font(m.font, m.fontSize)).foregroundStyle(p.ink)
             .lineSpacing(Fonts.lineSpacing(m.spacing, m.fontSize))
-            .textRenderer(WordRenderer(box: box, fills: fills, sel: sel, selColor: p.accent.opacity(0.28)))
+            .textRenderer(WordRenderer(box: box, whole: mark.flatMap { Highlights.of($0.color)?.fill(p) }, fills: fills, sel: sel, selColor: p.accent.opacity(0.28)))
             .gesture(WordPress(action: onPress))
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("chapter")) } action: { map.place(n, box, $0) }
             .onDisappear { map.remove(n, box) }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 3).padding(.horizontal, 7)
-            .background(RoundedRectangle(cornerRadius: 7).fill(mark.flatMap { Highlights.of($0.color)?.fill(p) } ?? .clear))
-            .padding(.horizontal, -7)
+            .padding(.vertical, 3)
     }
     private func other(_ t: AttributedString) -> some View {
         (Text(secondLabel + "  ").font(.system(size: max(9, m.fontSize * 0.5), weight: .semibold)).foregroundColor(p.accent) + Text(t))

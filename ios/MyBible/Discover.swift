@@ -13,7 +13,7 @@ enum Random {
     static func verse(_ version: String, loved: Bool) -> (Int, Int, Int) {
         for _ in 0..<40 {
             let r: (Int, Int, Int)
-            if loved, let p = Bible.parse(VerseOfDay.refs.randomElement()!), let v = p.2 { r = (p.0, p.1, v) } else { r = all.randomElement() ?? (42, 2, 16) }
+            if loved, let p = Bible.parse(Loved.refs.randomElement()!), let v = p.2 { r = (p.0, p.1, v) } else { r = all.randomElement() ?? (42, 2, 16) }
             if !VerseText.plain(Bible.verse(version, r.0, r.1, r.2)).isEmpty { return r }
         }
         return (42, 2, 16)
@@ -305,7 +305,7 @@ struct SlideshowView: View {
         case "marks": l = m.marks.values.filter { !$0.color.isEmpty || !$0.words.isEmpty }.map { ($0.b, $0.c - 1, $0.v) }.shuffled()
         case "chapter": l = Bible.chapter(v, m.book, m.chapter).indices.map { (m.book, m.chapter, $0 + 1) }
         case "book": l = (0..<Bible.chapters(m.book)).flatMap { c in Bible.chapter(v, m.book, c).indices.map { (m.book, c, $0 + 1) } }
-        default: l = VerseOfDay.refs.compactMap { Bible.parse($0) }.compactMap { p in p.2.map { (p.0, p.1, $0) } }.shuffled()
+        default: l = Loved.refs.compactMap { Bible.parse($0) }.compactMap { p in p.2.map { (p.0, p.1, $0) } }.shuffled()
         }
         list = l.filter { !VerseText.plain(Bible.verse(v, $0.0, $0.1, $0.2)).isEmpty }
         at = 0; bg = Int.random(in: 0..<VerseImageSheet.backs.count)

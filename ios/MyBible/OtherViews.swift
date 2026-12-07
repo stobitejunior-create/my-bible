@@ -24,16 +24,28 @@ struct SettingsSheet: View {
                     Picker("Line spacing", selection: $m.spacing) { ForEach(Fonts.spacing, id: \.id) { Text($0.name).tag($0.id) } }.pickerStyle(.segmented)
                 }
                 Section {
+                    Toggle("Each verse on its own line", isOn: Binding(get: { !m.paragraphs }, set: { m.paragraphs = !$0 }))
+                } footer: { Text("Off runs the verses together as paragraphs. Show alongside always puts each verse on its own line.") }
+                Section {
+                    HStack(spacing: 12) {
+                        Image(systemName: "tortoise").foregroundStyle(p.muted)
+                        Slider(value: Binding(get: { Double(AutoBar.speeds.firstIndex(of: m.autoSpeed) ?? 3) }, set: { m.autoSpeed = AutoBar.speeds[Int($0.rounded())] }), in: 0...Double(AutoBar.speeds.count - 1), step: 1).accessibilityLabel("Auto-scroll speed")
+                        Image(systemName: "hare").foregroundStyle(p.muted)
+                        Text(AutoBar.name(m.autoSpeed)).monospacedDigit().frame(width: 52, alignment: .trailing)
+                    }
+                    Button { m.autoStart = true } label: { Label("Start auto-scroll", systemImage: "arrow.down.circle") }
+                } header: { Text("Auto-scroll") } footer: { Text("The page moves by itself and goes on to the next chapter. Touch it to hold it still.") }
+                Section {
                     Toggle("Full screen", isOn: $m.fullScreen)
                     Button { pickCompare = true } label: {
                         LabeledContent("Show alongside", value: m.compare.isEmpty ? "Off" : Bible.version(m.compare).abbr).foregroundStyle(p.ink)
                     }
-                } footer: { Text("Full screen hides the bars and the clock; scroll up a little or tap the chapter heading for the way out. Show alongside puts a second version under each verse (side by side on iPad).") }
+                } footer: { Text("Full screen hides the bars and the clock; scroll up a little, or pull down at the top, for the way out. Show alongside puts a second version under each verse (side by side on iPad).") }
                 Section {
                     Toggle("Red letters", isOn: $m.redLetters)
                     Toggle("God’s words only", isOn: $m.godOnly)
                     Toggle("Strong’s underlines", isOn: $m.strongs)
-                } footer: { Text("Red letters and God’s words are in most versions. Strong’s underlines are in the KJV and BSB; in other versions, More on a verse shows the KJV’s Strong’s words.") }
+                } footer: { Text("Red letters and God’s words are in most versions. Strong’s underlines are in the KJV and BSB; hold any word for its Strong’s; other versions use the KJV’s word in that verse.") }
             }
             .scrollContentBackground(.hidden).background(GlassBack())
             .navigationTitle("Reading").navigationBarTitleDisplayMode(.inline)
@@ -44,15 +56,17 @@ struct SettingsSheet: View {
     }
 }
 
-/// Search the current version's text, or type a reference ("John 3:16", "ps 23").
+/// Find verses by their words, in any order. It starts in the KJV every time; the button at the top picks another version.
 struct SearchView: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
     @Environment(\.dismiss) private var dismiss
     let open: (Int, Int, Int?) -> Void
     @State private var q = ""
-    @State private var results: [(b: Int, c: Int, v: Int, text: String)] = []
+    @State private var ver = "kjv"
+    @State private var results: [Finder.Hit] = []
     @State private var total = 0
+    @State private var asked = ""          // what the results are for
     @State private var task: Task<Void, Never>?
     var body: some View {
         NavigationStack {
@@ -60,39 +74,50 @@ struct SearchView: View {
                 if let r = Bible.parse(q) {
                     Button { open(r.0, r.1, r.2) } label: { Label("Go to \(Bible.ref(r.0, r.1, r.2))", systemImage: "arrow.right.circle.fill").foregroundStyle(p.accent) }.listRowBackground(p.pane)
                 }
-                if q.count >= 3 { Text(total == 0 ? "No verses found" : "\(total.formatted()) \(total == 1 ? "verse" : "verses")\(total > results.count ? ", showing \(results.count)" : "")").font(.system(size: 13)).foregroundStyle(p.muted).listRowBackground(Color.clear) }
+                if q.isEmpty { Text("Type any words you remember, in any order.").font(.system(size: 15)).foregroundStyle(p.muted).listRowBackground(Color.clear) }
+                else if !asked.isEmpty { Text(total == 0 ? "No verses have all of those words." : "\(total.formatted()) \(total == 1 ? "verse" : "verses")\(total > results.count ? ", showing \(results.count)" : "")").font(.system(size: 13)).foregroundStyle(p.muted).listRowBackground(Color.clear) }
                 ForEach(Array(results.enumerated()), id: \.offset) { _, r in
                     Button { open(r.b, r.c, r.v) } label: {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(Bible.ref(r.b, r.c, r.v)).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(p.accent)
-                            Text(r.text).font(Fonts.font(m.font, 16)).foregroundStyle(p.ink).multilineTextAlignment(.leading)
+                            Text(Bible.ref(r.b, r.c, r.v)).font(.system(size: 13, weight: .semibold)).foregroundStyle(p.accent)
+                            Text(shown(r.text)).font(Fonts.font(m.font, 16)).foregroundStyle(p.ink).multilineTextAlignment(.leading)
                         }
                     }.listRowBackground(p.pane)
                 }
             }
             .scrollContentBackground(.hidden).background(GlassBack())
-            .searchable(text: $q, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search, or type John 3:16")
+            .searchable(text: $q, placement: .navigationBarDrawer(displayMode: .always), prompt: "Words, or John 3:16")
+            .autocorrectionDisabled().textInputAutocapitalization(.never)
             .onSubmit(of: .search) { if let r = Bible.parse(q) { open(r.0, r.1, r.2) } }
-            .onChange(of: q) { _, v in run(v) }
-            .navigationTitle("Search \(m.ver.abbr)").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .onChange(of: q) { run() }.onChange(of: ver) { run() }
+            .task { let v = ver; await Task.detached(priority: .userInitiated) { Finder.warm(v) }.value }
+            .navigationTitle("Search").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Menu { Picker("Version", selection: $ver) { ForEach(Bible.versions) { Text($0.name).tag($0.id) } } } label: { Text(Bible.version(ver).abbr).fontWeight(.semibold) }.accessibilityLabel("Searching the \(Bible.version(ver).name)") }
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
         }
         .tint(p.accent)
     }
-    private func run(_ v: String) {
+    /// The verse with the words you typed in bold.
+    private func shown(_ t: String) -> AttributedString {
+        let ws = Finder.words(asked); var out = AttributedString(), at = t.startIndex
+        for r in VerseText.words(t) {
+            out += AttributedString(String(t[at..<r.lowerBound])); at = r.upperBound
+            var a = AttributedString(String(t[r])); let x = Finder.words(String(t[r]))
+            if x.contains(where: { w in ws.contains { w.starts(with: $0) } }) { a.inlinePresentationIntent = .stronglyEmphasized; a.foregroundColor = p.accent }
+            out += a
+        }
+        return out
+    }
+    private func run() {
         task?.cancel()
-        let words = v.lowercased().split(separator: " ").map(String.init).filter { !$0.isEmpty }
-        guard v.count >= 3, !words.isEmpty else { results = []; total = 0; return }
-        let ver = m.version
-        task = Task.detached(priority: .userInitiated) {
-            try? await Task.sleep(for: .milliseconds(200)); if Task.isCancelled { return }
-            var out: [(Int, Int, Int, String)] = [], n = 0
-            for (b, book) in Bible.text(ver).enumerated() { for (c, ch) in book.enumerated() { for (i, s) in ch.enumerated() {
-                let t = VerseText.plain(s), lt = t.lowercased()
-                if words.allSatisfy({ lt.contains($0) }) { n += 1; if out.count < 300 { out.append((b, c, i + 1, t)) } }
-            } }; if Task.isCancelled { return } }
-            let res = out, count = n
-            await MainActor.run { results = res.map { (b: $0.0, c: $0.1, v: $0.2, text: $0.3) }; total = count }
+        let v = q, ver = ver
+        guard v.trimmingCharacters(in: .whitespaces).count >= 2 else { results = []; total = 0; asked = ""; return }
+        task = Task {
+            try? await Task.sleep(for: .milliseconds(150)); if Task.isCancelled { return }
+            let x = await Task.detached(priority: .userInitiated) { Finder.search(ver, v) }.value
+            if !Task.isCancelled { results = x.hits; total = x.total; asked = v }
         }
     }
 }
@@ -104,23 +129,15 @@ struct MenuSheet: View {
     let go: (ReaderView.Sheet) -> Void
     let open: (Int, Int, Int?) -> Void
     var body: some View {
-        let (vb, vc, vv) = VerseOfDay.today()
         NavigationStack {
             List {
-                Section("Verse of the day") {
-                    Button { open(vb, vc, vv) } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(VerseText.plain(Bible.verse(m.version, vb, vc, vv))).font(Fonts.font(m.font, 17)).foregroundStyle(p.ink).multilineTextAlignment(.leading)
-                            Text("\(Bible.ref(vb, vc, vv)) · \(m.ver.abbr)").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(p.accent)
-                        }.padding(.vertical, 4)
-                    }.listRowBackground(p.pane)
-                }
                 Section {
                     row("Highlights and notes", "highlighter", "\(m.marks.count)") { go(.marks) }
                     row("Bookmarks", "bookmark", "\(m.bookmarks.count)") { go(.bookmarks) }
                     row("History", "clock.arrow.circlepath", "") { go(.history) }
                 }
                 Section {
+                    row("Auto-scroll", "arrow.down.circle", AutoBar.name(m.autoSpeed)) { m.autoStart = true }
                     row("Full-screen verses", "play.rectangle", "") { go(.slides) }
                 }
                 Section {
@@ -128,8 +145,8 @@ struct MenuSheet: View {
                 }
                 Section {
                     row("iCloud Drive", "icloud", m.cloudOn ? "On" : "Off") { go(.icloud) }
-                    row("Sync", "arrow.triangle.2.circlepath", m.syncOn ? "On" : "Off") { go(.sync) }
-                } footer: { Text("iCloud Drive keeps your highlights, notes, bookmarks and Shepherding the same on your iPhone and iPad. Sync also keeps them the same as the Mac app and the phone site.") }
+                    if m.syncOn { row("Sync", "arrow.triangle.2.circlepath", "On") { go(.sync) } }
+                } footer: { Text("iCloud Drive keeps your highlights, notes, bookmarks and Shepherding the same on your iPhone and iPad. Choose the same folder on both.") }
             }
             .scrollContentBackground(.hidden).background(GlassBack())
             .navigationTitle("My Bible").navigationBarTitleDisplayMode(.inline)

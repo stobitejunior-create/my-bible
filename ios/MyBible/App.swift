@@ -5,11 +5,12 @@ import SwiftUI
 
 @main
 struct MyBibleApp: App {
-    @State private var model = AppModel()
+    @State private var model = AppModel.shared
     @Environment(\.scenePhase) private var phase
+    init() { Notices.shared.start() }
     var body: some Scene {
-        WindowGroup { Root().environment(model) }
-            .onChange(of: phase) { _, p in if p == .active { model.remind(); Task { await model.syncNow(); await model.cloudSync() } } else if p == .background { Task { await model.cloudSync() } } }
+        WindowGroup { Root().environment(model).onOpenURL { model.openLink($0) } }
+            .onChange(of: phase) { _, p in if p == .active { model.takeTicks(); model.remind(); Task { await model.syncNow(); await model.cloudSync() } } else if p == .background { model.share(); Task { await model.cloudSync() } } }
     }
 }
 

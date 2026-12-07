@@ -19,6 +19,8 @@ struct ShepherdView: View {
     @State private var planning: Plan? = nil
     @State private var praying = false
     @State private var rhythm = false
+    @State private var notify = false
+    @State private var quiet = !Remind.any      // no notifications turned on yet
     @State private var ticking: Set<String> = []     // just ticked: shown filled for a moment before it leaves the list
     @State private var pick: Date? = nil             // the day tapped in the week strip
     @State private var day = ShepherdView.lastSunday()
@@ -43,17 +45,24 @@ struct ShepherdView: View {
             .background(GlassBack())
             .navigationTitle("Shepherding").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button { rhythm = true } label: { Image(systemName: "slider.horizontal.3") }.accessibilityLabel("How often, and reminders") }
+                ToolbarItem(placement: .topBarLeading) { Button { rhythm = true } label: { Image(systemName: "slider.horizontal.3") }.accessibilityLabel("How often") }
+                ToolbarItem(placement: .topBarLeading) { Button { notify = true } label: { Image(systemName: quiet ? "bell" : "bell.fill") }.accessibilityLabel("Notifications") }
                 ToolbarItem(placement: .primaryAction) { Button { adding = Person() } label: { Image(systemName: "plus") }.accessibilityLabel("Add someone") }
             }
             .navigationDestination(for: String.self) { id in PersonView(id: id) }
             .sheet(item: $adding) { x in PersonForm(x: x, isNew: true).carry(m, p) }
             .sheet(item: $logging) { l in LogForm(l: l).carry(m, p) }
             .sheet(item: $planning) { PlanDay(x: $0.x, duty: $0.duty).presentationDetents([.medium, .large]).carry(m, p) }
+            .sheet(isPresented: $notify, onDismiss: { withAnimation { quiet = !Remind.any } }) { NotifySheet().carry(m, p) }
             .sheet(isPresented: $rhythm) { RhythmSheet().carry(m, p) }
             .fullScreenCover(isPresented: $praying) { PrayerTime(list: m.flock.toPray).carry(m, p) }
         }
         .tint(p.accent)
+        .onChange(of: m.shepGo, initial: true) { _, g in
+            guard let g else { return }
+            m.shepGo = nil; praying = false; adding = nil; logging = nil; planning = nil; rhythm = false; notify = false
+            if g.hasPrefix("person/") { path = [String(g.dropFirst(7))] } else { path = []; part = g == "church" ? "church" : "dash"; if g == "church" { day = Self.lastSunday() }; if g == "pray", !m.flock.toPray.isEmpty { Task { try? await Task.sleep(for: .milliseconds(400)); praying = true } } }
+        }
         .onAppear { if UserDefaults.standard.bool(forKey: "openPerson"), path.isEmpty, let x = m.flock.here.first { path = [x.id] } }      // a launch argument only, like openPart
     }
     private func page(@ViewBuilder _ c: () -> some View) -> some View {
@@ -87,7 +96,7 @@ struct ShepherdView: View {
         return ScrollViewReader { proxy in
             page {
                 hero(rings: rings, late: late.count, today: today.count, soon: soon.count + cakes.count) { id in withAnimation { proxy.scrollTo(id, anchor: .top) } }
-                if f.here.isEmpty { welcome }
+                if f.here.isEmpty { welcome } else if quiet { remindMe }
                 if !work(late).isEmpty { group("Past due", work(late).count, late: true) { rows(work(late), f) }.id("late") }
                 if !f.here.isEmpty {
                     group("Today", work(today).count) {
@@ -265,6 +274,14 @@ struct ShepherdView: View {
                 }.padding(16).pane(p, RoundedRectangle(cornerRadius: 26, style: .continuous)).contentShape(Rectangle())
             }.buttonStyle(.plain)
         }
+    }
+    private var remindMe: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "bell.badge.fill").font(.system(size: 22)).foregroundStyle(p.accent)
+            VStack(alignment: .leading, spacing: 2) { Text("Get reminded").font(.system(size: 16.5, weight: .semibold)).foregroundStyle(p.ink); Text("Each morning, see who’s due").font(.system(size: 13.5)).foregroundStyle(p.muted) }
+            Spacer(minLength: 0)
+            Button { Task { @MainActor in if await Remind.allow() { for r in [Remind.morning, .evening, .pray, .visit, .birthday, .badge] { r.on = true }; m.remind(); withAnimation { quiet = false } }; notify = true } } label: { Text("Turn on").font(.system(size: 14.5, weight: .semibold)).foregroundStyle(.white).padding(.horizontal, 18).frame(height: 40).background(Capsule().fill(p.accent)) }.buttonStyle(Press())
+        }.padding(16).pane(p, RoundedRectangle(cornerRadius: 26, style: .continuous))
     }
     private var welcome: some View {
         VStack(alignment: .leading, spacing: 12) {

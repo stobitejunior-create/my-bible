@@ -1,27 +1,37 @@
-// Long-press a word: a small pop-up offers Strong's (when the word has a number) and Highlight. Highlight shows handles
-// you drag to take in more words, across as many verses as you like, like Tecarta. Tapping a verse still opens the verse bar.
+// Hold a word: its Strong's entry opens (when it has one). Hold and slide, or hold a word without Strong's, to highlight:
+// handles let you take in more words, across as many verses as you like. Tapping a verse still opens the verse bar.
 // The words are drawn by WordRenderer, which also notes where each word is so presses and handles can find them.
 
 import SwiftUI
 import UIKit
 
-struct WordTag: TextAttribute { let i: Int }
+struct WordTag: TextAttribute { let i: Int; var v = 0 }      // v = the verse, when several are in one paragraph
 
 /// Where each word was drawn (in the verse text's own space). Filled in while drawing; not observed.
-final class WordBox { var rects: [Int: CGRect] = [:] }
+final class WordBox { var rects: [Int: CGRect] = [:]; var frame: CGRect? }
 
 /// Where every verse's text is on the page, so a finger can be followed from one verse into the next. Not observed.
 final class WordMap {
-    private var places: [Int: (box: WordBox, frame: CGRect)] = [:]
-    func place(_ v: Int, _ box: WordBox, _ f: CGRect) { places[v] = (box, f) }
-    func remove(_ v: Int, _ box: WordBox) { if places[v]?.box === box { places[v] = nil } }
-    func frame(_ v: Int) -> CGRect? { places[v]?.frame }
-    func rect(_ s: WordSpot) -> CGRect? { places[s.v].flatMap { p in p.box.rects[s.w]?.offsetBy(dx: p.frame.minX, dy: p.frame.minY) } }
+    // A verse can be drawn twice for a moment while the page changes, and the old one may report last: keep both until one goes.
+    private var all: [Int: [WordBox]] = [:]
+    private var places: [Int: (box: WordBox, frame: CGRect)] { all.compactMapValues { l in l.last.flatMap { b in b.frame.map { (b, $0) } } } }
+    private func place(_ v: Int) -> (box: WordBox, frame: CGRect)? { all[v]?.last.flatMap { b in b.frame.map { (b, $0) } } }
+    func place(_ v: Int, _ box: WordBox, _ f: CGRect) { box.frame = f; back(v, box) }
+    /// A verse scrolled back into view in the same place doesn't report its place again, so it keeps the one it had.
+    func back(_ v: Int, _ box: WordBox) { if box.frame != nil { all[v, default: []].removeAll { $0 === box }; all[v, default: []].append(box) } }
+    func remove(_ v: Int, _ box: WordBox) { all[v]?.removeAll { $0 === box } }
+    func frame(_ v: Int) -> CGRect? { place(v)?.frame }
+    func rect(_ s: WordSpot) -> CGRect? { place(s.v).flatMap { p in p.box.rects[s.w]?.offsetBy(dx: p.frame.minX, dy: p.frame.minY) } }
     /// The word nearest a point on the page.
     func spot(_ p: CGPoint) -> WordSpot? {
         func gap(_ f: CGRect) -> CGFloat { max(0, f.minY - p.y, p.y - f.maxY) }
-        guard let (v, x) = places.filter({ !$0.value.box.rects.isEmpty }).min(by: { gap($0.value.frame) < gap($1.value.frame) }) else { return nil }
-        return VerseText.nearest(CGPoint(x: p.x - x.frame.minX, y: p.y - x.frame.minY), x.box.rects).map { WordSpot(v: v, w: $0) }
+        let l = places.filter { !$0.value.box.rects.isEmpty }
+        guard let g = l.values.map({ gap($0.frame) }).min() else { return nil }
+        // verses of one paragraph share a frame, so compare their words
+        return l.filter { gap($0.value.frame) == g }.compactMap { v, x -> (WordSpot, CGFloat)? in
+            let q = CGPoint(x: p.x - x.frame.minX, y: p.y - x.frame.minY)
+            return VerseText.nearest(q, x.box.rects).map { (WordSpot(v: v, w: $0), VerseText.score(q, x.box.rects[$0]!)) }
+        }.min { $0.1 < $1.1 }?.0
     }
 }
 
@@ -35,29 +45,29 @@ struct WordRenderer: TextRenderer {
         var rects: [Int: CGRect] = [:]
         for line in layout { for run in line { if let t = run[WordTag.self] { let r = run.typographicBounds.rect; rects[t.i] = rects[t.i].map { $0.union(r) } ?? r } } }
         box.rects = rects
-        // word highlights, joined across the spaces between words of the same colour on the same line
-        func paint(_ idx: [Int], _ col: Color) {
-            var run: CGRect? = nil, last = -10
-            func flush() { if let r = run { ctx.fill(Path(roundedRect: r.insetBy(dx: -2.5, dy: -0.5), cornerRadius: 4), with: .color(col)) }; run = nil }
-            for i in idx.sorted() {
-                guard let r = rects[i] else { continue }
-                if let cur = run, i == last + 1, abs(cur.midY - r.midY) < 2 { run = cur.union(r) } else { flush(); run = r }
-                last = i
-            }
-            flush()
-        }
-        if let whole { paint(Array(rects.keys), whole) }
+        if let whole { Self.paint(Array(rects.keys), whole, rects, &ctx) }
         var byColor: [String: (Color, [Int])] = [:]
         for (i, c) in fills { let k = "\(c)"; byColor[k, default: (c, [])].1.append(i) }
-        for (_, v) in byColor { paint(v.1, v.0) }
-        if let sel { paint(Array(sel), selColor) }
+        for (_, v) in byColor { Self.paint(v.1, v.0, rects, &ctx) }
+        if let sel { Self.paint(Array(sel), selColor, rects, &ctx) }
         for line in layout { ctx.draw(line) }
+    }
+    /// Colour behind some words, joined across the spaces between neighbours on the same line.
+    static func paint(_ idx: [Int], _ col: Color, _ rects: [Int: CGRect], _ ctx: inout GraphicsContext) {
+        var run: CGRect? = nil, last = -10
+        func flush(_ ctx: inout GraphicsContext) { if let r = run { ctx.fill(Path(roundedRect: r.insetBy(dx: -2.5, dy: -0.5), cornerRadius: 4), with: .color(col)) }; run = nil }
+        for i in idx.sorted() {
+            guard let r = rects[i] else { continue }
+            if let cur = run, i == last + 1, abs(cur.midY - r.midY) < 2 { run = cur.union(r) } else { flush(&ctx); run = r }
+            last = i
+        }
+        flush(&ctx)
     }
 }
 
 extension VerseText {
     /// The verse's styled text with each word tagged, so the renderer can find it.
-    static func wordText(_ a: AttributedString) -> Text {
+    static func wordText(_ a: AttributedString, verse: Int = 0) -> Text {
         let s = String(a.characters), ws = words(s)
         var out = Text(""), pos = 0
         func piece(_ from: Int, _ to: Int) -> AttributedString {
@@ -67,7 +77,7 @@ extension VerseText {
         for (k, r) in ws.enumerated() {
             let lo = s.distance(from: s.startIndex, to: r.lowerBound), hi = s.distance(from: s.startIndex, to: r.upperBound)
             if lo > pos { out = out + Text(piece(pos, lo)) }
-            out = out + Text(piece(lo, hi)).customAttribute(WordTag(i: k))
+            out = out + Text(piece(lo, hi)).customAttribute(WordTag(i: k, v: verse))
             pos = hi
         }
         if pos < s.count { out = out + Text(piece(pos, s.count)) }
@@ -133,7 +143,7 @@ extension VerseText {
     static func nearest(_ p: CGPoint, _ rects: [Int: CGRect]) -> Int? {
         rects.min { a, b in score(p, a.value) < score(p, b.value) }?.key
     }
-    private static func score(_ p: CGPoint, _ r: CGRect) -> CGFloat {
+    static func score(_ p: CGPoint, _ r: CGRect) -> CGFloat {
         let dx = max(0, r.minX - p.x, p.x - r.maxX), dy = max(0, r.minY - p.y, p.y - r.maxY)
         return dy * 3 + dx
     }

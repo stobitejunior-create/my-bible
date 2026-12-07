@@ -263,9 +263,9 @@ extension AppModel {
         if who != was { save(who) }
     }
     /// Tick something off for today. It comes round again by itself, counted from today; a day you had set is settled.
-    func tick(_ id: String, _ d: Duty) {
+    func tick(_ id: String, _ d: Duty, at: Double? = nil) {
         guard let was = flock.person(id) else { return }
-        save(LogItem(pid: id, kind: d.kind, at: now, wasNext: d == .pray ? 0 : was.next, wasVisit: d == .visit ? was.visitOn : 0))
+        save(LogItem(pid: id, kind: d.kind, at: at ?? now, wasNext: d == .pray ? 0 : was.next, wasVisit: d == .visit ? was.visitOn : 0))
         if d != .pray, case .person(var x)? = shep["s-p-" + id], d == .reach ? x.next > 0 : x.visitOn > 0 { if d == .reach { x.next = 0 } else { x.visitOn = 0 }; save(x) }
         UINotificationFeedbackGenerator().notificationOccurred(.success)
     }
@@ -363,40 +363,5 @@ extension AppModel {
     /// Log a prayer for today, or take today's back.
     func togglePrayed(_ id: String) {
         if let x = flock.person(id), let l = flock.today(x, .pray) { untick(l) } else { tick(id, .pray) }
-    }
-
-    // MARK: reminders (made on the phone itself)
-    /// Set the phone's reminders again from what is due. Does nothing until you turn reminders on.
-    func remind() {
-        remindTask?.cancel()
-        remindTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(500)); if Task.isCancelled { return }
-            let c = UNUserNotificationCenter.current(), ud = UserDefaults.standard, cal = Calendar.current
-            let old = await c.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix("shep-") }
-            c.removePendingNotificationRequests(withIdentifiers: old)
-            if ud.bool(forKey: "remindPray") {
-                let n = UNMutableNotificationContent(); n.title = "Time to pray"; n.body = "Open Shepherding to pray through your list."; n.sound = .default
-                let mins = ud.object(forKey: "remindPrayAt") as? Int ?? 360
-                try? await c.add(UNNotificationRequest(identifier: "shep-pray", content: n, trigger: UNCalendarNotificationTrigger(dateMatching: DateComponents(hour: mins / 60, minute: mins % 60), repeats: true)))
-            }
-            if ud.bool(forKey: "remindFollow") {
-                let f = flock
-                var days: [Date: [String]] = [:]
-                func add(_ d: Date?, _ what: String) {
-                    guard let d, var at = cal.date(bySettingHour: 9, minute: 0, second: 0, of: max(d, cal.startOfDay(for: Date()))) else { return }
-                    if at <= Date() { at = cal.date(byAdding: .day, value: 1, to: at) ?? at }
-                    days[at, default: []].append(what)
-                }
-                for x in f.here {
-                    add(f.due(x, .reach), "Follow up \(x.first)"); add(f.due(x, .visit), "Visit \(x.first)")
-                    if let b = Birthday.next(x.birthday), !cal.isDateInToday(b) || cal.component(.hour, from: Date()) < 9 { add(b, "\(x.first)’s birthday") }
-                }
-                for (at, names) in days.sorted(by: { $0.key < $1.key }).prefix(50) {
-                    let n = UNMutableNotificationContent(); n.title = "Shepherding today"; n.body = names.sorted().joined(separator: " · "); n.sound = .default
-                    let dc = cal.dateComponents([.year, .month, .day, .hour, .minute], from: at)
-                    try? await c.add(UNNotificationRequest(identifier: "shep-\(Int(at.timeIntervalSince1970))", content: n, trigger: UNCalendarNotificationTrigger(dateMatching: dc, repeats: false)))
-                }
-            }
-        }
     }
 }

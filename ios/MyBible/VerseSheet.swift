@@ -169,30 +169,36 @@ struct VerseSheet: View {
 struct StrongsView: View {
     @Environment(\.palette) private var p
     @Environment(\.dismiss) private var dismiss
-    let word: String; let id: String
+    let word: String; let id: String       // id can be several, with spaces between
+    var highlight: (() -> Void)? = nil
     var body: some View {
-        let d = Bible.lexicon[id] ?? []
-        let hebrew = id.hasPrefix("H")
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("“\(word)”").font(.system(size: 14)).foregroundStyle(p.muted)
-                    Text("\(hebrew ? "Hebrew" : "Greek") \(id.dropFirst())").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.accent)
-                    if d.isEmpty { Text("No dictionary entry for this number.").foregroundStyle(p.muted) } else {
-                        Text(d[0]).font(.system(size: 30, design: .serif)).foregroundStyle(p.ink)
-                        Text(d[1] + (d[2].isEmpty ? "" : "  (\(d[2]))")).font(.system(size: 16, design: .serif).italic()).foregroundStyle(p.ink)
-                        if d.count > 3, !d[3].isEmpty { Text(d[3]).font(.system(size: 16)).foregroundStyle(p.ink).lineSpacing(3) }
-                        if d.count > 4, !d[4].isEmpty { sect("Translated in the KJV as", d[4]) }
-                        if d.count > 5, !d[5].isEmpty { sect("Origin", d[5]) }
-                    }
+                    Text("“\(word)”").font(.system(size: 17, weight: .medium)).foregroundStyle(p.muted)
+                    ForEach(id.split(separator: " ").map(String.init), id: \.self) { entry($0) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding(20)
             }
             .background(GlassBack())
             .navigationTitle("Strong’s").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar {
+                if let highlight { ToolbarItem(placement: .topBarLeading) { Button(action: highlight) { Image(systemName: "highlighter") }.accessibilityLabel("Highlight this word") } }
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
         }
         .tint(p.accent)
+    }
+    @ViewBuilder private func entry(_ id: String) -> some View {
+        let d = Bible.lexicon[id] ?? []
+        Text("\(id.hasPrefix("H") ? "Hebrew" : "Greek") \(id.dropFirst())").font(.system(size: 13, weight: .semibold)).foregroundStyle(p.accent).padding(.top, 4)
+        if d.isEmpty { Text("No dictionary entry for this number.").foregroundStyle(p.muted) } else {
+            Text(d[0]).font(.system(size: 30, design: .serif)).foregroundStyle(p.ink)
+            Text(d[1] + (d[2].isEmpty ? "" : "  (\(d[2]))")).font(.system(size: 16, design: .serif).italic()).foregroundStyle(p.ink)
+            if d.count > 3, !d[3].isEmpty { Text(d[3]).font(.system(size: 16)).foregroundStyle(p.ink).lineSpacing(3) }
+            if d.count > 4, !d[4].isEmpty { sect("Translated in the KJV as", d[4]) }
+            if d.count > 5, !d[5].isEmpty { sect("Origin", d[5]) }
+        }
     }
     private func sect(_ t: String, _ s: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -222,20 +228,14 @@ struct BookPicker: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
     @Environment(\.dismiss) private var dismiss
-    let pick: (Int, Int, Int?) -> Void
+    let pick: (Int, Int) -> Void
     @State private var book: Int? = nil
-    @State private var chapter: Int? = nil
     @State private var filter = ""
     var body: some View {
         NavigationStack {
             ScrollView {
-                if let b = book, let c = chapter {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Button { pick(b, c, nil) } label: { Label("Read all of \(Bible.ref(b, c))", systemImage: "book").frame(maxWidth: .infinity) }.buttonStyle(PillStyle(p: p, primary: true))
-                        grid(Bible.chapter("kjv", b, c).count, current: b == m.book && c == m.chapter ? -1 : -2) { v in pick(b, c, v + 1) }
-                    }.padding(16)
-                } else if let b = book {
-                    grid(Bible.chapters(b), current: b == m.book ? m.chapter : -2) { c in chapter = c }.padding(16)
+                if let b = book {
+                    grid(Bible.chapters(b), current: b == m.book ? m.chapter : -2) { c in pick(b, c) }.padding(16)
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
                         let f = filter.lowercased().replacingOccurrences(of: " ", with: "")
@@ -246,9 +246,9 @@ struct BookPicker: View {
                 }
             }
             .background(GlassBack())
-            .navigationTitle(chapter.map { Bible.ref(book!, $0) } ?? book.map { Bible.names[$0] } ?? "Books").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(book.map { Bible.names[$0] } ?? "Books").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if book != nil { ToolbarItem(placement: .cancellationAction) { Button { if chapter != nil { chapter = nil } else { book = nil } } label: { Label("Back", systemImage: "chevron.left") } } }
+                if book != nil { ToolbarItem(placement: .cancellationAction) { Button { book = nil } label: { Label("Back", systemImage: "chevron.left") } } }
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
             .safeAreaInset(edge: .top) {
@@ -265,7 +265,7 @@ struct BookPicker: View {
     private func matches(_ b: Int, _ f: String) -> Bool {
         f.isEmpty || Bible.names[b].lowercased().replacingOccurrences(of: " ", with: "").hasPrefix(f) || Bible.short[b].lowercased().replacingOccurrences(of: " ", with: "").hasPrefix(f)
     }
-    private func open(_ b: Int) { book = b; chapter = Bible.chapters(b) == 1 ? 0 : nil }
+    private func open(_ b: Int) { if Bible.chapters(b) == 1 { pick(b, 0) } else { book = b } }
     private func grid(_ n: Int, current: Int, _ tap: @escaping (Int) -> Void) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 54), spacing: 8)], spacing: 8) {
             ForEach(0..<n, id: \.self) { i in

@@ -236,15 +236,11 @@ final class ContactPicker: NSObject, CNContactPickerDelegate {
     func contactPicker(_ v: CNContactPickerViewController, didSelect c: CNContact) { done?(c); done = nil }
 }
 
-/// How often to follow up, visit and pray, for everyone at once, and the phone's reminders.
+/// How often to follow up, visit and pray, for everyone at once.
 struct RhythmSheet: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("remindPray") private var pray = false
-    @AppStorage("remindPrayAt") private var at = 360
-    @AppStorage("remindFollow") private var follow = false
-    @State private var refused = false
     var body: some View {
         NavigationStack {
             let f = m.flock, own = f.people.filter { !$0.own.isEmpty }
@@ -259,26 +255,10 @@ struct RhythmSheet: View {
                         ForEach(own) { x in HStack(spacing: 12) { Avatar(x: x, size: 34); VStack(alignment: .leading, spacing: 2) { Text(x.name).foregroundStyle(p.ink); Text(Duty.allCases.filter { x.own.contains($0.rawValue) }.map { "\($0.name) \(Every.name(f.often(x, $0)).lowercased())" }.joined(separator: " · ")).font(.system(size: 12.5)).foregroundStyle(p.muted) }; Spacer(minLength: 0); Button("Reset") { withAnimation { var y = x; y.own = []; m.save(y) } }.font(.system(size: 14, weight: .medium)).buttonStyle(.borderless) } }
                     } header: { Text("With their own") }.listRowBackground(p.pane)
                 }
-                Section {
-                    Toggle("Remind me to pray every day", isOn: $pray.animation())
-                    if pray {
-                        DatePicker("At", selection: Binding(get: { Calendar.current.date(bySettingHour: at / 60, minute: at % 60, second: 0, of: Date()) ?? Date() },
-                                                            set: { let c = Calendar.current.dateComponents([.hour, .minute], from: $0); at = (c.hour ?? 6) * 60 + (c.minute ?? 0) }), displayedComponents: .hourAndMinute)
-                    }
-                    Toggle("Remind me who to follow up and visit", isOn: $follow)
-                } header: { Text("Reminders") } footer: { Text(refused ? "Notifications are off for My Bible. Turn them on in the iPhone’s Settings › Apps › My Bible." : "Follow-up, visit and birthday reminders come at 9 in the morning on the day, with first names.") }.listRowBackground(p.pane)
             }
             .scrollContentBackground(.hidden).background(GlassBack())
             .navigationTitle("How often").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .onChange(of: pray) { _, on in changed(on) }.onChange(of: follow) { _, on in changed(on) }.onChange(of: at) { m.remind() }
         }.tint(p.accent)
-    }
-    private func changed(_ on: Bool) {
-        guard on else { m.remind(); return }
-        Task { @MainActor in
-            if (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) == true { refused = false; m.remind() }
-            else { refused = true; pray = false; follow = false }
-        }
     }
 }

@@ -26,7 +26,16 @@ struct Book: Identifiable, Hashable {
 @Observable
 final class Shelf {
     static let shared = Shelf()
-    var books: [Book] = []
+    var books: [Book] = [] { didSet { order() } }       // by author, then title
+    private(set) var byTitle: [Book] = []
+    private(set) var byAuthor: [(name: String, books: [Book])] = []
+    private(set) var newest: [Book] = []
+    private func order() {
+        byTitle = books.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        newest = books.sorted { $0.added > $1.added }
+        byAuthor = Dictionary(grouping: books, by: \.author).map { (name: $0.key, books: $0.value) }
+            .sorted { $0.name.isEmpty != $1.name.isEmpty ? $1.name.isEmpty : $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
     var folderName = UserDefaults.standard.string(forKey: "libraryFolderName") ?? ""
     var scanning = false
     var hasFolder: Bool { UserDefaults.standard.data(forKey: "libraryBookmark") != nil }
@@ -41,7 +50,7 @@ final class Shelf {
 
     init() {
         if let d = try? Data(contentsOf: caches.appendingPathComponent("books.json")),
-           let a = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] { books = a.compactMap { Book($0) } }
+           let a = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] { books = a.compactMap { Book($0) }; order() }
     }
 
     var folder: URL? {
@@ -170,7 +179,8 @@ struct LibraryView: View {
     @Environment(\.palette) private var p
     @State private var shelf = Shelf.shared
     @State private var q = ""
-    @State private var tab = "reading"
+    @AppStorage("libTab") private var tab = "reading"
+    @AppStorage("libSort") private var sort = "title"
     @State private var picking = false
     @State private var reading: Book? = nil
     @State private var renaming: Renaming? = nil
@@ -182,18 +192,25 @@ struct LibraryView: View {
                 else if !q.isEmpty { ScrollView { grid(matches) } }
                 else {
                     VStack(spacing: 0) {
-                        Picker("", selection: $tab) { Text("Reading").tag("reading"); Text("Authors").tag("authors"); Text("All books").tag("all"); Text("New").tag("new") }
-                            .pickerStyle(.segmented).padding(.horizontal, 16).padding(.vertical, 8)
-                        switch tab {
-                        case "authors": authors
-                        case "all": ScrollView { grid(shelf.books.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }) }
-                        case "new": ScrollView { grid(Array(shelf.books.sorted { $0.added > $1.added }.prefix(120))) }
-                        default:
-                            let r = recent
-                            if r.isEmpty { Text("Books you open show here, with how far you’ve read. Places from your other devices show here too.").font(.system(size: 14)).foregroundStyle(p.muted).multilineTextAlignment(.center).padding(40); Spacer() }
-                            else { ScrollView { grid(r) } }
+                        HStack(spacing: 10) {
+                            Picker("", selection: $tab.animation(.snappy)) {
+                                Image(systemName: "book").accessibilityLabel("Reading").tag("reading")
+                                Image(systemName: "books.vertical").accessibilityLabel("Books").tag("books")
+                                Image(systemName: "person.2").accessibilityLabel("Authors").tag("authors")
+                            }.pickerStyle(.segmented)
+                            if tab == "books" {
+                                Menu { Picker("Sort by", selection: $sort) { Label("Title", systemImage: "textformat").tag("title"); Label("Author", systemImage: "person").tag("author"); Label("Recently added", systemImage: "clock").tag("recent") } }
+                                    label: { Label(sort == "author" ? "Author" : sort == "recent" ? "Recent" : "Title", systemImage: "arrow.up.arrow.down").font(.system(size: 13.5, weight: .semibold)).fixedSize() }
+                                    .accessibilityLabel("Sort books").transition(.move(edge: .trailing).combined(with: .opacity))
+                            }
+                        }.padding(.horizontal, 16).padding(.vertical, 8)
+                        // swipe left and right between the three
+                        TabView(selection: $tab) {
+                            readingPage.tag("reading"); booksPage.tag("books"); authors.tag("authors")
                         }
+                        .tabViewStyle(.page(indexDisplayMode: .never)).ignoresSafeArea(edges: .bottom)
                     }
+                    .onAppear { if !["reading", "books", "authors"].contains(tab) { tab = "reading" } }
                 }
             }
             .background(GlassBack())
@@ -202,7 +219,7 @@ struct LibraryView: View {
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 0) {
-                        Text("Library").font(.system(size: 16, weight: .semibold)).foregroundStyle(p.ink)
+                        Text(!shelf.hasFolder || !q.isEmpty ? "Library" : tab == "books" ? "Books" : tab == "authors" ? "Authors" : "Reading").font(.system(size: 16, weight: .semibold)).foregroundStyle(p.ink)
                         if shelf.hasFolder { Text(shelf.scanning ? "Looking for new books…" : "\(shelf.books.count.formatted()) books").font(.system(size: 11)).foregroundStyle(p.muted) }
                     }
                 }
@@ -238,29 +255,50 @@ struct LibraryView: View {
         let byKey = Dictionary(shelf.books.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
         return m.rpos.sorted { ($0.value["t"] as? Double ?? 0) > ($1.value["t"] as? Double ?? 0) }.compactMap { byKey[$0.key] }
     }
+    @ViewBuilder private var readingPage: some View {
+        let r = recent
+        if r.isEmpty { Text("Books you open show here, with how far you’ve read. Places from your other devices show here too.").font(.system(size: 14)).foregroundStyle(p.muted).multilineTextAlignment(.center).padding(40).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).contentShape(Rectangle()) }
+        else { ScrollView { grid(r) } }
+    }
+    private var booksPage: some View {
+        ScrollView {
+            if sort == "author" {
+                LazyVGrid(columns: Self.columns, spacing: 18) {
+                    ForEach(shelf.byAuthor, id: \.name) { g in
+                        Section { ForEach(g.books) { tile($0) } } header: { Text(g.name.isEmpty ? "Other books" : g.name).font(.system(size: 17, weight: .bold)).foregroundStyle(p.ink).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8) }
+                    }
+                }.padding(16).padding(.bottom, NavBar.room + 20)
+            } else { grid(sort == "recent" ? shelf.newest : shelf.byTitle) }
+        }.id(sort)       // a new order starts from the top
+    }
     private var authors: some View {
-        let groups = Dictionary(grouping: shelf.books, by: { $0.author.isEmpty ? "Other books" : $0.author })
-        let names = groups.keys.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-        return List(names, id: \.self) { a in
-            NavigationLink { ScrollView { grid(groups[a] ?? []) }.background(GlassBack()).navigationTitle(a).navigationBarTitleDisplayMode(.inline) } label: {
-                HStack { Text(a).foregroundStyle(p.ink); Spacer(); Text("\(groups[a]?.count ?? 0)").foregroundStyle(p.muted) }
+        List(shelf.byAuthor, id: \.name) { g in
+            let a = g.name.isEmpty ? "Other books" : g.name
+            NavigationLink { AuthorPage(name: g.name) { grid($0) } } label: {
+                HStack { Text(a).foregroundStyle(p.ink); Spacer(); Text("\(g.books.count)").foregroundStyle(p.muted) }
             }.listRowBackground(p.pane)
-            .contextMenu { if let b = groups[a]?.first, !b.author.isEmpty { Button { renaming = .author(b) } label: { Label("Rename author", systemImage: "pencil") } } }
-            .swipeActions { if let b = groups[a]?.first, !b.author.isEmpty { Button { renaming = .author(b) } label: { Label("Rename", systemImage: "pencil") }.tint(p.accent) } }
+            .contextMenu { if let b = g.books.first, !b.author.isEmpty { Button { renaming = .author(b) } label: { Label("Rename author", systemImage: "pencil") } } }
         }
         .scrollContentBackground(.hidden).listStyle(.plain).navRoom()
     }
+    private static let columns = [GridItem(.adaptive(minimum: 104, maximum: 150), spacing: 14, alignment: .top)]
     private func grid(_ list: [Book]) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 104, maximum: 150), spacing: 14, alignment: .top)], spacing: 18) {
-            ForEach(list) { b in
-                Button { reading = b } label: { BookTile(book: b) }.buttonStyle(.plain)
-                    .contextMenu {
-                        Button { reading = b } label: { Label("Read", systemImage: "book") }
-                        Button { renaming = .book(b) } label: { Label("Rename book or author", systemImage: "pencil") }
-                    }
+        LazyVGrid(columns: Self.columns, spacing: 18) { ForEach(list) { tile($0) } }.padding(16).padding(.bottom, NavBar.room + 20)
+    }
+    private func tile(_ b: Book) -> some View {
+        Button { reading = b } label: { BookTile(book: b) }.buttonStyle(.plain)
+            .contextMenu {
+                Button { reading = b } label: { Label("Read", systemImage: "book") }
+                Button { renaming = .book(b) } label: { Label("Rename book or author", systemImage: "pencil") }
             }
-        }
-        .padding(16).padding(.bottom, NavBar.room)
+    }
+}
+
+/// One author's books, kept up to date if one is renamed.
+struct AuthorPage<G: View>: View {
+    let name: String; @ViewBuilder let grid: ([Book]) -> G
+    var body: some View {
+        ScrollView { grid(Shelf.shared.books.filter { $0.author == name }) }.background(GlassBack()).navigationTitle(name.isEmpty ? "Other books" : name).navigationBarTitleDisplayMode(.inline)
     }
 }
 

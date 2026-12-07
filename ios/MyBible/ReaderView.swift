@@ -105,7 +105,7 @@ struct ReaderView: View {
         .onChange(of: !selected.isEmpty || picking || sheet != nil || m.tab != .bible, initial: true) { _, h in auto.hold = h }
         .onChange(of: dragging) { _, d in holding = d; if !d { grab = nil; pressedAt = Date() } }
         .fullScreenCover(isPresented: $slides) { SlideshowView { b, c, v in open(b, c, verse: v) }.carry(m, p) }
-        .onAppear { if let x = UserDefaults.standard.string(forKey: "pickVerses") { Task { try? await Task.sleep(for: .seconds(1.5)); for v in x.split(separator: " ").compactMap({ Int($0) }) { pick(v) } } } }      // a launch argument only
+        .onAppear { if let x = UserDefaults.standard.string(forKey: "pickVerses") { Task { try? await Task.sleep(for: .seconds(1.5)); for v in x.split(separator: " ").compactMap({ Int($0) }) { pick(v) }; if let v = Int(UserDefaults.standard.string(forKey: "openVerse") ?? "") { selected = []; sheet = .verse(v) } } } }      // a launch argument only
         .onAppear { if let x = UserDefaults.standard.string(forKey: "openStrongs") { if Mac.on { side = ("word", x) } else { sheet = .strongs("word", x) } } }      // a launch argument only, like openTab
         .sheet(item: $sheet, onDismiss: { if sheet == nil, wordSel == nil, !holding { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { if sheet == nil, !holding { withAnimation { wordMenu = nil } } } } }) { s in sheetView(s).carry(m, p) }
         .onChange(of: m.book) { selected = []; wordMenu = nil; wordSel = nil; holding = false }
@@ -433,8 +433,7 @@ struct ReaderView: View {
     // MARK: sheets
     @ViewBuilder private func sheetView(_ s: Sheet) -> some View {
         switch s {
-        case .verse(let v): VerseSheet(verse: v, open: { b, c, v in open(b, c, verse: v) }, strongs: { w, id in if Mac.on { sheet = nil; withAnimation(.snappy) { side = (w, id) } } else { sheet = .strongs(w, id) } },
-                                       image: { t, r in sheet = .image(t, r) }, listen: { v in sheet = nil; listen(from: v) })
+        case .verse(let v): VerseSheet(verse: v, open: { b, c, v in open(b, c, verse: v) }, strongs: { w, id in if Mac.on { sheet = nil; withAnimation(.snappy) { side = (w, id) } } else { sheet = .strongs(w, id) } })
         case .note(let v): NoteSheet(b: m.book, c: m.chapter, verse: v).presentationDetents([.medium, .large])
         case .books: BookPicker { b, c in open(b, c) }
         case .versions: VersionPicker()

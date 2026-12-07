@@ -1,5 +1,5 @@
-// "More" on a verse: highlight the verse or just some words, note, bookmark, copy, image, listen, Strong's for each
-// word, the verse in the other versions, and cross references.
+// Swiped up from the panel (PickBar.swift): what the panel doesn't have. Strong's for each word, the verse in the other
+// versions, and cross references.
 
 import SwiftUI
 
@@ -10,57 +10,14 @@ struct VerseSheet: View {
     let verse: Int
     let open: (Int, Int, Int?) -> Void
     let strongs: (String, String) -> Void
-    var image: (String, String) -> Void = { _, _ in }
-    var listen: (Int) -> Void = { _ in }
-    @State private var note = ""
-    @State private var picked: Set<Int> = []     // words picked for a word highlight
     @State private var allVersions = false
-    @State private var saved = false
-    @State private var noteTask: Task<Void, Never>?
-    @State private var copied = false
 
     var body: some View {
-        let b = m.book, c = m.chapter, raw = Bible.verse(m.version, b, c, verse), mk = m.mark(b, c, verse)
+        let b = m.book, c = m.chapter, raw = Bible.verse(m.version, b, c, verse)
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(VerseText.plain(raw)).font(Fonts.font(m.font, 18)).foregroundStyle(p.ink).lineSpacing(5).padding(.bottom, 6)
-
-                    label("Highlight")
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 10) {
-                        ForEach(Highlights.all) { h in
-                            Button { m.setMark(b, c + 1, verse, color: mk?.color == h.id ? "" : h.id) } label: {
-                                Circle().fill(h.swatch).frame(width: 30, height: 30).overlay(Circle().stroke(p.accent, lineWidth: mk?.color == h.id ? 2.5 : 0).padding(-4))
-                            }.accessibilityLabel(h.name)
-                        }
-                        Button { m.setMark(b, c + 1, verse, color: "") } label: {
-                            Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(p.muted).frame(width: 30, height: 30).background(Circle().fill(p.ink.opacity(0.07)))
-                        }.accessibilityLabel("No highlight")
-                    }
-
-                    wordsSection(raw: raw, mk: mk, b: b, c: c)
-
-                    label("Note")
-                    TextEditor(text: $note)
-                        .font(.system(size: 16)).scrollContentBackground(.hidden).frame(minHeight: 100)
-                        .padding(8).pane(p, RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .onChange(of: note) { _, v in
-                            saved = false; noteTask?.cancel()
-                            noteTask = Task { try? await Task.sleep(for: .milliseconds(600)); if !Task.isCancelled { m.setMark(b, c + 1, verse, note: v); saved = true } }
-                        }
-                    Text(saved ? "Saved" : " ").font(.system(size: 11.5)).foregroundStyle(p.faint).padding(.top, 4)
-
-                    HStack(spacing: 8) {
-                        Button { m.toggleBookmark(b, c + 1, verse) } label: { Label(m.isBookmarked(b, c + 1, verse) ? "Bookmarked" : "Bookmark", systemImage: m.isBookmarked(b, c + 1, verse) ? "bookmark.fill" : "bookmark") }
-                        Button { Quote(ref: "\(Bible.ref(b, c, verse)) (\(m.ver.abbr))", text: VerseText.plain(raw)).copy(); copied = true } label: { Label(copied ? "Copied" : "Copy", systemImage: "doc.on.doc") }
-                        ShareLink(item: Quote(ref: "\(Bible.ref(b, c, verse)) (\(m.ver.abbr))", text: VerseText.plain(raw)).plain) { Label("Share", systemImage: "square.and.arrow.up") }
-                    }
-                    .buttonStyle(PillStyle(p: p)).labelStyle(.titleAndIcon).padding(.top, 8)
-                    HStack(spacing: 8) {
-                        Button { image(VerseText.plain(raw), "\(Bible.ref(b, c, verse)) \(m.ver.abbr)") } label: { Label("Image", systemImage: "photo") }
-                        Button { listen(verse) } label: { Label("Listen from here", systemImage: "headphones") }
-                    }
-                    .buttonStyle(PillStyle(p: p)).labelStyle(.titleAndIcon).padding(.top, 8)
 
                     let words = Bible.version(m.version).strongs ? VerseText.strongsWords(raw) : (Bible.version("kjv").strongs ? VerseText.strongsWords(Bible.verse("kjv", b, c, verse)) : [])
                     if !words.isEmpty {
@@ -107,46 +64,9 @@ struct VerseSheet: View {
             .background(GlassBack())
             .navigationTitle(Bible.ref(b, c, verse)).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .onAppear { note = mk?.note ?? "" }
         }
         .tint(p.accent)
     }
-    // MARK: word highlights
-    @ViewBuilder private func wordsSection(raw: String, mk: Mark?, b: Int, c: Int) -> some View {
-        let text = VerseText.shown(raw)
-        let words = VerseText.words(text)
-        let marked = wordColors(text, words, mk?.words ?? [])
-        label("Highlight words")
-        Text(picked.isEmpty ? "Tap the words you want, then a colour." : "\(picked.count) \(picked.count == 1 ? "word" : "words") picked").font(.system(size: 12.5)).foregroundStyle(p.faint).padding(.bottom, 8)
-        FlowLayout(spacing: 4) {
-            ForEach(words.indices, id: \.self) { i in
-                Button { if picked.contains(i) { picked.remove(i) } else { picked.insert(i) } } label: {
-                    Text(text[words[i]]).font(Fonts.font(m.font, 17)).foregroundStyle(p.ink).padding(.horizontal, 4).padding(.vertical, 3)
-                        .background(RoundedRectangle(cornerRadius: 5).fill(marked[i].flatMap { Highlights.of($0)?.fill(p) } ?? .clear))
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(p.accent, lineWidth: picked.contains(i) ? 1.5 : 0))
-                }.buttonStyle(.plain)
-            }
-        }
-        if !picked.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(Highlights.all) { h in
-                        Button { setWords(text, words, mk, color: h.id, b: b, c: c) } label: { Circle().fill(h.swatch).frame(width: 30, height: 30) }.accessibilityLabel(h.name)
-                    }
-                    Button { setWords(text, words, mk, color: "", b: b, c: c) } label: {
-                        Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(p.muted).frame(width: 30, height: 30).background(Circle().fill(p.ink.opacity(0.07)))
-                    }.accessibilityLabel("Take the highlight off these words")
-                }.padding(.vertical, 8)
-            }
-        } else if !(mk?.words ?? []).isEmpty {
-            Button("Clear word highlights") { m.setMark(b, c + 1, verse, words: []) }.font(.system(size: 13.5)).padding(.top, 8)
-        }
-    }
-    private func wordColors(_ text: String, _ words: [Range<String.Index>], _ marks: [WordMark]) -> [String?] { VerseText.wordColors(text, words, marks) }
-    private func setWords(_ text: String, _ words: [Range<String.Index>], _ mk: Mark?, color: String, b: Int, c: Int) {
-        m.colorWords(b, c, verse, picked, color); picked = []
-    }
-
     private func label(_ s: String) -> some View { Text(s).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.muted).padding(.top, 20).padding(.bottom, 8) }
 
     struct XRef { let b: Int; let c: Int; let v: Int; let label: String; let text: String }

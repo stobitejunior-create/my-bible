@@ -50,7 +50,7 @@ final class AppModel {
     var speechRate = UserDefaults.standard.object(forKey: "speechRate") as? Double ?? 1 { didSet { save("speechRate", speechRate) } }
 
     // tabs
-    var tab = AppTab.bible
+    var tab = AppTab(rawValue: UserDefaults.standard.string(forKey: "openTab") ?? "") ?? .bible      // never saved: only a launch argument (-openTab shepherd -openPart people), to look at a screen from the Mac
     var navHidden = false               // the Bible hides the bottom bar while you read down
     var jump: Spot? = nil               // another tab asks the Bible to open here (chapter 0-based; v 0 = the whole chapter)
 

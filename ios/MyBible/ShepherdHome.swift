@@ -10,7 +10,7 @@ struct ShepherdView: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
     @Environment(\.openURL) private var openURL
-    @State private var part = "dash"
+    @State private var part = UserDefaults.standard.string(forKey: "openPart") ?? "dash"
     @State private var filter = "all"
     @State private var q = ""
     @State private var path: [String] = []

@@ -1,6 +1,6 @@
 // The reading screen: one chapter, the toolbar on top (hides while you read down, returns when you scroll up),
-// swipe sideways for the next or previous chapter, tap verses (one or several) for the highlight bar; More opens the
-// verse view. Also: listening, full screen, and a second version under each verse.
+// swipe sideways for the next or previous chapter, tap verses (one or several) to pick them: dots under the words, and
+// the panel in PickBar.swift. Also: listening, full screen, and a second version under each verse.
 
 import SwiftUI
 
@@ -36,7 +36,7 @@ struct ReaderView: View {
     @State private var said: String? = nil           // a few words shown for a moment after a double tap
     @State private var sayTask: Task<Void, Never>?
 
-    enum Sheet: Identifiable { case verse(Int), books, versions, settings, search, menu, marks, bookmarks, history, sync, strongs(String, String), image(String, String), icloud, slides
+    enum Sheet: Identifiable { case verse(Int), note(Int), books, versions, settings, search, menu, marks, bookmarks, history, sync, strongs(String, String), image(String, String), icloud, slides
         var id: String { "\(self)" } }
 
     var body: some View {
@@ -51,7 +51,8 @@ struct ReaderView: View {
                     WordBar(sel: ws, close: { withAnimation(.snappy) { wordSel = nil } }).transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             } else if !selected.isEmpty {
-                HighlightBar(verses: selected.sorted(), close: { withAnimation(.snappy) { selected = [] } }, more: { v in sheet = .verse(v); selected = [] })
+                HighlightBar(verses: selected.sorted(), close: { withAnimation(.snappy) { selected = [] } }, more: { v in sheet = .verse(v); selected = [] }, note: { v in sheet = .note(v); selected = [] },
+                             image: { t, r in sheet = .image(t, r); selected = [] }, listen: { v in withAnimation(.snappy) { selected = [] }; auto.stop(); listen(from: v) })
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             } else if speaker.on {
                 ListenBar(speaker: speaker).padding(.bottom, hideNav ? 0 : NavBar.room).transition(.move(edge: .bottom).combined(with: .opacity))
@@ -71,14 +72,15 @@ struct ReaderView: View {
                 .transition(.opacity)
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) { if !barHidden && !m.fullScreen { topBar.transition(.move(edge: .top).combined(with: .opacity)) } }
+        .safeAreaInset(edge: .top, spacing: 0) { if !barHidden && !m.fullScreen { topBar.opacity(!Mac.on && selectedRef != nil ? 0 : 1).transition(.move(edge: .top).combined(with: .opacity)) } }
         .safeAreaInset(edge: .trailing, spacing: 0) {
             if let side {
                 StrongsView(word: side.word, id: side.id, highlight: wordMenu == nil ? nil : { self.side = nil; highlightHeld() }, close: closeSide) { b, c, v in open(b, c, verse: v) }
                     .id(side.word + side.id).frame(width: 400).overlay(alignment: .leading) { Rectangle().fill(p.line).frame(width: 1).ignoresSafeArea() }.transition(.move(edge: .trailing))
             }
         }
-        .clipped()
+        .overlay(alignment: .top) { if !Mac.on, let s = selectedRef { pickedTitle(s) } }
+        .clipShape(SidesOnly())
         .keys(key)
         .task(id: "\(m.book).\(m.chapter).\(m.version).\(m.godOn).\(p.dark)") { await ready() }
         .animation(.snappy(duration: 0.25), value: barHidden)
@@ -103,6 +105,7 @@ struct ReaderView: View {
         .onChange(of: !selected.isEmpty || picking || sheet != nil || m.tab != .bible, initial: true) { _, h in auto.hold = h }
         .onChange(of: dragging) { _, d in holding = d; if !d { grab = nil; pressedAt = Date() } }
         .fullScreenCover(isPresented: $slides) { SlideshowView { b, c, v in open(b, c, verse: v) }.carry(m, p) }
+        .onAppear { if let x = UserDefaults.standard.string(forKey: "pickVerses") { Task { try? await Task.sleep(for: .seconds(1.5)); for v in x.split(separator: " ").compactMap({ Int($0) }) { pick(v) } } } }      // a launch argument only
         .onAppear { if let x = UserDefaults.standard.string(forKey: "openStrongs") { if Mac.on { side = ("word", x) } else { sheet = .strongs("word", x) } } }      // a launch argument only, like openTab
         .sheet(item: $sheet, onDismiss: { if sheet == nil, wordSel == nil, !holding { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { if sheet == nil, !holding { withAnimation { wordMenu = nil } } } } }) { s in sheetView(s).carry(m, p) }
         .onChange(of: m.book) { selected = []; wordMenu = nil; wordSel = nil; holding = false }
@@ -223,6 +226,18 @@ struct ReaderView: View {
     }
 
     // MARK: top bar
+    /// "Deuteronomy 17:10 NKJV", while verses or words are picked.
+    private var selectedRef: String? {
+        let vs = wordSel.map { Array($0.a.v...$0.b.v) } ?? selected.sorted()
+        return vs.isEmpty ? nil : "Selected: \(HighlightBar.ref(m.book, m.chapter, vs)) \(m.ver.abbr)"
+    }
+    private func pickedTitle(_ s: String) -> some View {
+        Text(s).font(.system(size: 15, weight: .semibold)).foregroundStyle(p.ink).lineLimit(1).minimumScaleFactor(0.75)
+            .padding(.horizontal, 20).frame(maxWidth: .infinity).frame(height: 44)
+            .background { p.bg.ignoresSafeArea(edges: .top) }
+            .overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 1) }
+            .transition(.opacity)
+    }
     private var topBar: some View {
         HStack(spacing: 6) {
             if Mac.on {
@@ -234,12 +249,14 @@ struct ReaderView: View {
             }
             Button { sheet = .menu } label: { Image(systemName: Mac.on ? "ellipsis" : "line.3.horizontal").font(.system(size: 17, weight: .medium)).frame(width: 44, height: 44).contentShape(Circle()) }.glass(p, Circle(), touch: true)
             Spacer(minLength: 0)
+            if Mac.on, let s = selectedRef { Text(s).font(.system(size: 15, weight: .semibold)).lineLimit(1).padding(.horizontal, 16).frame(height: 44).glass(p) } else {
             HStack(spacing: 0) {
                 Button { sheet = .books } label: { Text(Bible.ref(m.book, m.chapter)).font(.system(size: 15, weight: .semibold)).padding(.leading, 16).padding(.trailing, 11).frame(height: 44).lineLimit(1).fixedSize(horizontal: Mac.on, vertical: false) }
                 Rectangle().fill(p.line).frame(width: 1, height: 16)
                 Button { sheet = .versions } label: { Text(m.ver.abbr).font(.system(size: 12, weight: .semibold)).tracking(0.6).foregroundStyle(p.muted).padding(.leading, 11).padding(.trailing, 16).frame(height: 44).lineLimit(1).fixedSize() }
             }
             .glass(p, touch: true)
+            }
             Spacer(minLength: 0)
             HStack(spacing: 0) {
             Button { sheet = .search } label: { Image(systemName: "magnifyingglass").font(.system(size: 16)).frame(width: 34, height: 44) }
@@ -270,8 +287,8 @@ struct ReaderView: View {
                             if !m.godOn, let t = part[0].title { Text(t).font(Fonts.font(m.font, m.fontSize * 0.86).italic()).foregroundStyle(p.muted).padding(.bottom, 10) }
                             FlowRow(verses: part.map { x in
                                 let n = x.i + 1, mk = m.mark(m.book, m.chapter, n)
-                                return FlowVerse(n: n, text: x.text, whole: mk.flatMap { Highlights.of($0.color)?.fill(p) }, fills: wordFills(x.raw, mk), sel: shownSel?.range(n, x.count),
-                                                 tint: selected.contains(n) ? p.accent.opacity(0.2) : flash == n || speaker.verse == n ? p.accent.opacity(0.12) : nil, note: !(mk?.note ?? "").isEmpty)
+                                return FlowVerse(n: n, text: selected.contains(n) ? x.bare : x.text, whole: mk.flatMap { Highlights.of($0.color)?.fill(p) }, fills: wordFills(x.raw, mk), sel: shownSel?.range(n, x.count),
+                                                 picked: selected.contains(n), tint: flash == n || speaker.verse == n ? p.accent.opacity(0.12) : nil, note: !(mk?.note ?? "").isEmpty)
                             }, map: map, onPress: press, onTap: tap).id(part[0].i + 1)
                         }
                     } else {
@@ -316,7 +333,17 @@ struct ReaderView: View {
         if let t = tapTask { t.cancel(); tapTask = nil; toggleGod(at: v); return }
         if selected.isEmpty { tapTask = Task { @MainActor in try? await Task.sleep(for: .milliseconds(260)); if !Task.isCancelled { tapTask = nil; pick(v) } } } else { pick(v) }
     }
-    private func pick(_ v: Int) { withAnimation(.snappy(duration: 0.22)) { if selected.contains(v) { selected.remove(v) } else { selected.insert(v) } } }
+    private func pick(_ v: Int) { withAnimation(.snappy(duration: 0.22)) { if selected.contains(v) { selected.remove(v) } else { selected.insert(v) } }
+        UISelectionFeedbackGenerator().selectionChanged()
+        if selected.contains(v) { Task { @MainActor in try? await Task.sleep(for: .milliseconds(60)); clear(v) } }
+    }
+    /// Move the page up if the panel would cover the verse just picked.
+    private func clear(_ v: Int) {
+        guard selected.contains(v), let s = pager.view, let r = map.bounds(v) else { return }
+        let top = r.minY + 14, over = r.maxY + 14 - (s.contentOffset.y + s.bounds.height - 185)
+        let room = top - (s.contentOffset.y + s.adjustedContentInset.top + 50)       // never push its first line off the top
+        let d = min(over, room); if d > 0 { s.setContentOffset(CGPoint(x: 0, y: s.contentOffset.y + d), animated: true) }
+    }
     /// Double tap: God's words only, or the whole chapter again, staying at the verse you tapped.
     private func toggleGod(at v: Int?) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -408,6 +435,7 @@ struct ReaderView: View {
         switch s {
         case .verse(let v): VerseSheet(verse: v, open: { b, c, v in open(b, c, verse: v) }, strongs: { w, id in if Mac.on { sheet = nil; withAnimation(.snappy) { side = (w, id) } } else { sheet = .strongs(w, id) } },
                                        image: { t, r in sheet = .image(t, r) }, listen: { v in sheet = nil; listen(from: v) })
+        case .note(let v): NoteSheet(b: m.book, c: m.chapter, verse: v).presentationDetents([.medium, .large])
         case .books: BookPicker { b, c in open(b, c) }
         case .versions: VersionPicker()
         case .settings: SettingsSheet().presentationDetents([.medium, .large])
@@ -424,6 +452,9 @@ struct ReaderView: View {
         }
     }
 }
+
+/// Cuts off what hangs out at the sides (a page sliding in), but not above or below: the panel goes right to the bottom edge.
+struct SidesOnly: Shape { func path(in r: CGRect) -> Path { Path(r.insetBy(dx: 0, dy: -200)) } }
 
 struct VerseRow: View, Equatable {
     /// Drawn again only when something about this verse changes.
@@ -452,15 +483,15 @@ struct VerseRow: View, Equatable {
             }
         }
         .padding(.vertical, 5).padding(.trailing, 6)
-        .background(RoundedRectangle(cornerRadius: 9).fill(selected ? p.sel : flash ? p.accent.opacity(0.12) : .clear).padding(.horizontal, -6))
-        .overlay(alignment: .leading) { if selected { Capsule().fill(p.accent).frame(width: 3).padding(.vertical, 8).offset(x: -6) } }
+        .background(RoundedRectangle(cornerRadius: 9).fill(flash ? p.accent.opacity(0.12) : .clear).padding(.horizontal, -6))
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .contentShape(Rectangle())
     }
     private var main: some View {
-        v.text
+        (selected ? v.bare : v.text)
             .font(Fonts.font(m.font, m.fontSize)).foregroundStyle(p.ink)
             .lineSpacing(Fonts.lineSpacing(m.spacing, m.fontSize))
-            .textRenderer(WordRenderer(box: box, whole: mark.flatMap { Highlights.of($0.color)?.fill(p) }, fills: fills, sel: sel, selColor: p.accent.opacity(0.28)))
+            .textRenderer(WordRenderer(box: box, whole: mark.flatMap { Highlights.of($0.color)?.fill(p) }, fills: fills, sel: sel, selColor: p.accent.opacity(0.28), dots: selected ? p.ink.opacity(0.6) : nil))
             .gesture(WordPress(action: onPress))
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("chapter")) } action: { map.place(n, box, $0) }
             .onAppear { map.back(n, box) }.onDisappear { map.remove(n, box) }
@@ -472,55 +503,6 @@ struct VerseRow: View, Equatable {
             .font(Fonts.font(m.font, m.fontSize * 0.86)).foregroundStyle(p.muted)
             .lineSpacing(Fonts.lineSpacing(m.spacing, m.fontSize * 0.86))
             .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// The bar that rises when you tap verses: highlight colours, take it off, copy, share, and More for the full verse view.
-struct HighlightBar: View {
-    @Environment(AppModel.self) private var m
-    @Environment(\.palette) private var p
-    let verses: [Int]; let close: () -> Void; let more: (Int) -> Void
-    @State private var copied = false
-    var body: some View {
-        let colors = Set(verses.map { m.mark(m.book, m.chapter, $0)?.color ?? "" })
-        let current = colors.count == 1 ? colors.first! : ""
-        let anyColor = colors.contains { !$0.isEmpty }
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Text(HighlightBar.ref(m.book, m.chapter, verses)).font(.system(size: 13, weight: .semibold)).foregroundStyle(p.muted).lineLimit(1)
-                Spacer()
-                Button { passage.copy(); copied = true } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 14)).frame(width: 34, height: 30) }
-                ShareLink(item: passage.plain) { Image(systemName: "square.and.arrow.up").font(.system(size: 14)).frame(width: 34, height: 30) }
-                Button { more(verses[0]) } label: { Text("More").font(.system(size: 14, weight: .semibold)).padding(.horizontal, 14).frame(height: 30).background(Capsule().fill(p.accent)).foregroundStyle(.white) }
-            }
-            .foregroundStyle(p.ink)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 10) {
-                ForEach(Highlights.all) { h in
-                    Button { for v in verses { m.setMark(m.book, m.chapter + 1, v, color: current == h.id ? "" : h.id) }; close() } label: {
-                        Circle().fill(h.swatch).frame(width: 32, height: 32)
-                            .overlay(Circle().stroke(p.accent, lineWidth: current == h.id ? 2.5 : 0).padding(-4))
-                    }.accessibilityLabel(h.name)
-                }
-                Button { for v in verses { m.setMark(m.book, m.chapter + 1, v, color: "") }; close() } label: {
-                    Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.muted).frame(width: 32, height: 32).background(Circle().fill(p.ink.opacity(0.07)))
-                }.disabled(!anyColor).opacity(anyColor ? 1 : 0.35).accessibilityLabel("No highlight")
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: 420)
-        .glass(p, RoundedRectangle(cornerRadius: 30, style: .continuous), tint: p.card.opacity(0.45))
-        .padding(.horizontal, 12).padding(.bottom, 8)
-        .onChange(of: verses) { copied = false }
-    }
-    private var passage: Quote {
-        let text = verses.map { v in (verses.count > 1 ? "\(v) " : "") + VerseText.plain(Bible.verse(m.version, m.book, m.chapter, v)) }.joined(separator: " ")
-        return Quote(ref: "\(HighlightBar.ref(m.book, m.chapter, verses)) (\(m.ver.abbr))", text: text)
-    }
-    /// "John 3:16–18, 20"
-    static func ref(_ b: Int, _ c: Int, _ vs: [Int]) -> String {
-        var parts: [String] = [], i = 0
-        while i < vs.count { var j = i; while j + 1 < vs.count, vs[j + 1] == vs[j] + 1 { j += 1 }; parts.append(i == j ? "\(vs[i])" : "\(vs[i])–\(vs[j])"); i = j + 1 }
-        return "\(Bible.names[b]) \(c + 1):" + parts.joined(separator: ", ")
     }
 }
 

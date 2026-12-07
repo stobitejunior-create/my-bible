@@ -4,7 +4,7 @@ import SwiftUI
 
 // MARK: paragraphs
 /// One verse inside a paragraph.
-struct FlowVerse: Identifiable { let n: Int; let text: Text; var whole: Color?, fills: [Int: Color], sel: ClosedRange<Int>?, tint: Color?, note: Bool; var id: Int { n } }
+struct FlowVerse: Identifiable { let n: Int; let text: Text; var whole: Color?, fills: [Int: Color], sel: ClosedRange<Int>?, picked: Bool, tint: Color?, note: Bool; var id: Int { n } }
 
 struct FlowRow: View {
     @Environment(AppModel.self) private var m
@@ -16,11 +16,11 @@ struct FlowRow: View {
     var body: some View {
         let first = verses.first?.n ?? 1
         Self.join(verses.flatMap { v -> [Text] in
-            [Text("\(v.n)\u{00A0}").font(.system(size: max(10, m.fontSize * 0.58), weight: .medium).monospacedDigit()).foregroundColor(v.note ? p.accent : p.faint).baselineOffset(m.fontSize * 0.28), v.text, Text("  ")]
+            [Text("\(v.n)\u{00A0}").font(.system(size: max(10, m.fontSize * 0.58), weight: .medium).monospacedDigit()).foregroundColor(v.note ? p.accent : p.faint).baselineOffset(m.fontSize * 0.28).customAttribute(NumberTag(v: v.n)), v.text, Text("  ")]
         })
             .font(Fonts.font(m.font, m.fontSize)).foregroundStyle(p.ink)
             .lineSpacing(Fonts.lineSpacing(m.spacing, m.fontSize))
-            .textRenderer(FlowRenderer(verses: verses, box: { boxes.of($0) }, selColor: p.accent.opacity(0.28)))
+            .textRenderer(FlowRenderer(verses: verses, box: { boxes.of($0) }, selColor: p.accent.opacity(0.28), dots: p.ink.opacity(0.6)))
             .gesture(WordPress { onPress(first, $0, $1) })
             .onTapGesture(coordinateSpace: .named("chapter")) { pt in if let s = map.spot(pt) { onTap(s.v) } }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("chapter")) } action: { f in for v in verses { map.place(v.n, boxes.of(v.n), f) } }
@@ -42,8 +42,10 @@ struct FlowRow: View {
         return out
     }
 }
+struct NumberTag: TextAttribute { let v: Int }
 struct FlowRenderer: TextRenderer {
-    let verses: [FlowVerse]; let box: (Int) -> WordBox; let selColor: Color
+    let verses: [FlowVerse]; let box: (Int) -> WordBox; let selColor: Color, dots: Color
+    var displayPadding: EdgeInsets { EdgeInsets(top: 2, leading: 4, bottom: 6, trailing: 4) }
     func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
         var all: [Int: [Int: CGRect]] = [:]
         for line in layout { for run in line { if let t = run[WordTag.self] { let r = run.typographicBounds.rect; all[t.v, default: [:]][t.i] = all[t.v]?[t.i].map { $0.union(r) } ?? r } } }
@@ -55,6 +57,12 @@ struct FlowRenderer: TextRenderer {
             if let s = v.sel { WordRenderer.paint(Array(s), selColor, rects, &ctx) }
         }
         for line in layout { ctx.draw(line) }
+        for v in verses where v.picked {
+            // the dots start under the verse's number; its line is the first word's, or its own when it ends a line
+            var r = Array((all[v.n] ?? [:]).values)
+            for line in layout { for run in line where run[NumberTag.self]?.v == v.n { let n = run.typographicBounds.rect, l = line.typographicBounds.rect; r.append(CGRect(x: n.minX, y: r.first { $0.midY > l.minY && $0.midY < l.maxY }?.minY ?? l.minY, width: n.width, height: r.first { $0.midY > l.minY && $0.midY < l.maxY }?.height ?? l.height)) } }
+            WordRenderer.underline(r, dots, &ctx)
+        }
     }
 }
 

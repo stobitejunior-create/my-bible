@@ -22,6 +22,8 @@ final class WordMap {
     func remove(_ v: Int, _ box: WordBox) { all[v]?.removeAll { $0 === box } }
     func frame(_ v: Int) -> CGRect? { place(v)?.frame }
     func rect(_ s: WordSpot) -> CGRect? { place(s.v).flatMap { p in p.box.rects[s.w]?.offsetBy(dx: p.frame.minX, dy: p.frame.minY) } }
+    /// All of a verse's words on the page.
+    func bounds(_ v: Int) -> CGRect? { place(v).flatMap { p in p.box.rects.values.reduce(nil as CGRect?) { $0?.union($1) ?? $1 }?.offsetBy(dx: p.frame.minX, dy: p.frame.minY) } }
     /// The word nearest a point on the page.
     func spot(_ p: CGPoint) -> WordSpot? {
         func gap(_ f: CGRect) -> CGFloat { max(0, f.minY - p.y, p.y - f.maxY) }
@@ -41,6 +43,8 @@ struct WordRenderer: TextRenderer {
     let fills: [Int: Color]
     let sel: ClosedRange<Int>?
     let selColor: Color
+    var dots: Color? = nil         // the verse is picked
+    var displayPadding: EdgeInsets { EdgeInsets(top: 2, leading: 4, bottom: 6, trailing: 4) }
     func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
         var rects: [Int: CGRect] = [:]
         for line in layout { for run in line { if let t = run[WordTag.self] { let r = run.typographicBounds.rect; rects[t.i] = rects[t.i].map { $0.union(r) } ?? r } } }
@@ -51,6 +55,16 @@ struct WordRenderer: TextRenderer {
         for (_, v) in byColor { Self.paint(v.1, v.0, rects, &ctx) }
         if let sel { Self.paint(Array(sel), selColor, rects, &ctx) }
         for line in layout { ctx.draw(line) }
+        if let dots { Self.underline(Array(rects.values), dots, &ctx) }
+    }
+    /// A row of dots under each line of a picked verse.
+    static func underline(_ rects: [CGRect], _ col: Color, _ ctx: inout GraphicsContext) {
+        var lines: [CGRect] = []
+        for r in rects.sorted(by: { $0.maxY < $1.maxY }) { if let l = lines.last, r.midY < l.maxY, r.midY > l.minY { lines[lines.count - 1] = l.union(r) } else { lines.append(r) } }
+        for l in lines {
+            let y = l.maxY + 1
+            ctx.stroke(Path { $0.move(to: CGPoint(x: l.minX + 1, y: y)); $0.addLine(to: CGPoint(x: l.maxX, y: y)) }, with: .color(col), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, dash: [0.01, 3.8]))
+        }
     }
     /// Colour behind some words, joined across the spaces between neighbours on the same line.
     static func paint(_ idx: [Int], _ col: Color, _ rects: [Int: CGRect], _ ctx: inout GraphicsContext) {
@@ -198,36 +212,5 @@ struct WordSel: Equatable { var a: WordSpot; var b: WordSpot
         guard v >= a.v, v <= b.v, count > 0 else { return nil }
         let lo = v == a.v ? a.w : 0, hi = v == b.v ? min(b.w, count - 1) : count - 1
         return lo <= hi ? lo...hi : nil
-    }
-}
-
-/// The bar under picked words: colours, take the colour off, copy, done.
-struct WordBar: View {
-    @Environment(AppModel.self) private var m
-    @Environment(\.palette) private var p
-    let sel: WordSel; let close: () -> Void
-    @State private var copied = false
-    var body: some View {
-        let picked = m.pickedText(sel)
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Text("“\(picked)”").font(.system(size: 13, weight: .medium)).foregroundStyle(p.muted).lineLimit(1).truncationMode(.middle)
-                Spacer()
-                Button { Quote(ref: "\(HighlightBar.ref(m.book, m.chapter, Array(sel.a.v...sel.b.v))) (\(m.ver.abbr))", text: picked).copy(); copied = true } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 14)).frame(width: 34, height: 30) }
-                Button(action: close) { Text("Done").font(.system(size: 14, weight: .semibold)).padding(.horizontal, 14).frame(height: 30).background(Capsule().fill(p.accent)).foregroundStyle(.white) }
-            }.foregroundStyle(p.ink)
-            Text("\(HighlightBar.ref(m.book, m.chapter, Array(sel.a.v...sel.b.v))) · drag the handles to take in more").font(.system(size: 11.5)).foregroundStyle(p.faint)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 10) {
-                ForEach(Highlights.all) { h in
-                    Button { m.colorPicked(sel, h.id); close() } label: { Circle().fill(h.swatch).frame(width: 32, height: 32) }.accessibilityLabel(h.name)
-                }
-                Button { m.colorPicked(sel, ""); close() } label: {
-                    Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.muted).frame(width: 32, height: 32).background(Circle().fill(p.ink.opacity(0.07)))
-                }.accessibilityLabel("Take the highlight off these words")
-            }
-        }
-        .padding(16).frame(maxWidth: 420).onChange(of: sel) { copied = false }
-        .glass(p, RoundedRectangle(cornerRadius: 30, style: .continuous), tint: p.card.opacity(0.45))
-        .padding(.horizontal, 12).padding(.bottom, 8)
     }
 }

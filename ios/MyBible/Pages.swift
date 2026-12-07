@@ -10,7 +10,11 @@ final class PageVerse {
         self.i = i; self.raw = raw; title = raw.contains("[[") ? VerseText.title(raw) : nil; body = VerseText.body(raw, st)
         count = words ? VerseText.words(String(body.characters)).count : 0
         text = words ? VerseText.wordText(body, verse: i + 1) : Text(body)
+        var b = st; b.strongs = false; bareStyle = b
     }
+    private let bareStyle: VerseText.Style
+    /// Without the Strong's underlines, for when the verse is picked and has dots of its own.
+    private(set) lazy var bare: Text = VerseText.wordText(VerseText.body(raw, bareStyle), verse: i + 1)
 }
 
 enum Pages {

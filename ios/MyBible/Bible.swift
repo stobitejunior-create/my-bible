@@ -48,7 +48,7 @@ enum Bible {
     /// Cross references: [book][chapter][verse] → "b.c.v b.c.v-v …" (1-based chapters and verses)
     static let xrefs: [[[String]]] = (load("xref") as? [[[String]]]) ?? []
 
-    private static func load(_ name: String) -> Any? {
+    static func load(_ name: String) -> Any? {
         guard let u = Bundle.main.url(forResource: name, withExtension: "json.z") ?? Bundle.main.url(forResource: name, withExtension: "json.z", subdirectory: "Bibles") ?? Bundle.main.url(forResource: name, withExtension: "json.z", subdirectory: "Imported"),
               let z = try? Data(contentsOf: u), let d = try? (z as NSData).decompressed(using: .zlib) as Data else { return nil }
         return try? JSONSerialization.jsonObject(with: d)

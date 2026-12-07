@@ -430,6 +430,7 @@ final class AppModel {
             put("x-bookmarks", ["list": bookmarks.map { ["b": $0.b, "c": $0.c, "v": $0.v, "t": $0.t] }])
         }
         for (k, d) in j["rpos"] as? [String: [String: Any]] ?? [:] where ShepDoc.num(d["t"]) > ShepDoc.num(rpos[k]?["t"]) { rpos[k] = d; changed = true }
+        if changed { followNames() }
         let theirs = Self.spots(j["history"])
         if !theirs.isEmpty {
             history = Array((history + theirs).sorted { $0.t > $1.t }.reduce(into: [Spot]()) { acc, s in if !acc.contains(where: { $0.b == s.b && $0.c == s.c && abs($0.t - s.t) < 1 }) && (acc.last.map { $0.b != s.b || $0.c != s.c } ?? true) { acc.append(s) } }.prefix(100))

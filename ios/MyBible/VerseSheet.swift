@@ -165,49 +165,6 @@ struct VerseSheet: View {
     }
 }
 
-/// A Strong's dictionary entry.
-struct StrongsView: View {
-    @Environment(\.palette) private var p
-    @Environment(\.dismiss) private var dismiss
-    let word: String; let id: String       // id can be several, with spaces between
-    var highlight: (() -> Void)? = nil
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("“\(word)”").font(.system(size: 17, weight: .medium)).foregroundStyle(p.muted)
-                    ForEach(id.split(separator: " ").map(String.init), id: \.self) { entry($0) }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading).padding(20)
-            }
-            .background(GlassBack())
-            .navigationTitle("Strong’s").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if let highlight { ToolbarItem(placement: .topBarLeading) { Button(action: highlight) { Image(systemName: "highlighter") }.accessibilityLabel("Highlight this word") } }
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            }
-        }
-        .tint(p.accent)
-    }
-    @ViewBuilder private func entry(_ id: String) -> some View {
-        let d = Bible.lexicon[id] ?? []
-        Text("\(id.hasPrefix("H") ? "Hebrew" : "Greek") \(id.dropFirst())").font(.system(size: 13, weight: .semibold)).foregroundStyle(p.accent).padding(.top, 4)
-        if d.isEmpty { Text("No dictionary entry for this number.").foregroundStyle(p.muted) } else {
-            Text(d[0]).font(.system(size: 30, design: .serif)).foregroundStyle(p.ink)
-            Text(d[1] + (d[2].isEmpty ? "" : "  (\(d[2]))")).font(.system(size: 16, design: .serif).italic()).foregroundStyle(p.ink)
-            if d.count > 3, !d[3].isEmpty { Text(d[3]).font(.system(size: 16)).foregroundStyle(p.ink).lineSpacing(3) }
-            if d.count > 4, !d[4].isEmpty { sect("Translated in the KJV as", d[4]) }
-            if d.count > 5, !d[5].isEmpty { sect("Origin", d[5]) }
-        }
-    }
-    private func sect(_ t: String, _ s: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(t).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.muted)
-            Text(s).font(.system(size: 15)).foregroundStyle(p.ink)
-        }.padding(.top, 8)
-    }
-}
-
 /// Wraps its children onto new lines, like words in a paragraph.
 struct FlowLayout: Layout {
     var spacing: CGFloat = 6

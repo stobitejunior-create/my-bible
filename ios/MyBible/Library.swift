@@ -185,6 +185,7 @@ struct LibraryView: View {
     @State private var picking = false
     @State private var reading: Book? = nil
     @State private var renaming: Renaming? = nil
+    @State private var page: Book? = nil
 
     var body: some View {
         NavigationStack {
@@ -234,6 +235,8 @@ struct LibraryView: View {
             }
             .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { r in if case .success(let u) = r { shelf.setFolder(u) } }
             .task { if shelf.hasFolder { await shelf.scan() } }
+            .onAppear { if let q = UserDefaults.standard.string(forKey: "openBook"), page == nil { page = shelf.books.first { $0.title.hasPrefix(q) } } }      // a launch argument only, like openTab
+            .navigationDestination(item: $page) { b in BookPage(book: b) { reading = $0 } }
             .modifier(GettingBook())
             .sheet(item: $renaming) { r in RenameSheet(what: r).carry(m, p) }
             .fullScreenCover(item: $reading) { b in BookReader(book: b).carry(m, p) }
@@ -288,8 +291,16 @@ struct LibraryView: View {
     private func grid(_ books: [Book]) -> some View {
         LazyVGrid(columns: list ? [GridItem(.flexible())] : Self.columns, spacing: list ? 0 : 18) { ForEach(books) { tile($0) } }.padding(16).padding(.bottom, NavBar.room + 20)
     }
+    /// On the Mac a book opens its page first; on the iPhone and iPad it opens straight away.
+    private func look(_ b: Book) {
+        #if targetEnvironment(macCatalyst)
+        page = b
+        #else
+        reading = b
+        #endif
+    }
     private func tile(_ b: Book) -> some View {
-        Button { reading = b } label: { if list { BookRow(book: b) } else { BookTile(book: b) } }.buttonStyle(.plain)
+        Button { look(b) } label: { if list { BookRow(book: b) } else { BookTile(book: b) } }.buttonStyle(.plain)
             .contextMenu {
                 Button { reading = b } label: { Label("Read", systemImage: "book") }
                 Button { BookShare.shared.share(b) } label: { Label("Share book", systemImage: "square.and.arrow.up") }
@@ -310,7 +321,7 @@ struct AuthorPage<G: View>: View {
 struct BookCover: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
-    let book: Book; let words: Bool
+    let book: Book; let words: Bool; var corner: CGFloat = 6
     @State private var img: UIImage? = nil
     var body: some View {
         let pct = words ? m.rpos[book.key]?["pct"] as? Double : nil
@@ -325,7 +336,7 @@ struct BookCover: View {
             }
         }
         .aspectRatio(2 / 3, contentMode: .fit).frame(maxWidth: .infinity)
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .clipShape(RoundedRectangle(cornerRadius: corner))
         .overlay(alignment: .bottom) {
             if let pct, pct > 0 {
                 GeometryReader { g in Rectangle().fill(p.accent).frame(width: g.size.width * min(1, pct), height: 3) }.frame(height: 3)
@@ -365,8 +376,7 @@ struct BookTile: View {
     var body: some View {
         let pct = m.rpos[book.key]?["pct"] as? Double
         VStack(alignment: .leading, spacing: 5) {
-            BookCover(book: book, words: true)
-            .shadow(color: .black.opacity(0.18), radius: 4, y: 2)
+            TiltedBook(book: book)
             Text(book.title).font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.ink).lineLimit(2)
             Text([book.author, pct.map { $0 > 0.995 ? "Finished" : "\(Int($0 * 100))%" } ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
                 .font(.system(size: 11)).foregroundStyle(p.muted).lineLimit(1)

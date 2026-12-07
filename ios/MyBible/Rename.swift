@@ -118,6 +118,16 @@ extension AppModel {
         let x = a.file.precomposedStringWithCanonicalMapping, y = b.file.precomposedStringWithCanonicalMapping
         if x != y { rpos["name:" + x] = ["to": y, "t": now] }
     }
+    /// Books renamed somewhere else (another device, or many at once on the Mac): take your place over to the new name.
+    func followNames() {
+        for (k, d) in rpos where k.hasPrefix("name:") {
+            guard let to = d["to"] as? String else { continue }
+            for kind in ["book", "pdf"] {
+                let a = BookFiles.jsHash(BookFiles.normT(String(k.dropFirst(5))) + "|" + kind), b = BookFiles.jsHash(BookFiles.normT(to) + "|" + kind)
+                if a != b, var x = rpos[a], ShepDoc.num(x["t"]) > ShepDoc.num(rpos[b]?["t"]) { x["fn"] = to; rpos[b] = x }
+            }
+        }
+    }
     /// Every name a book has had since it was called this.
     func namesNow(_ file: String) -> Set<String> {
         var out: Set<String> = [file], at = file

@@ -90,6 +90,7 @@ struct ReaderView: View {
         .onChange(of: !selected.isEmpty || picking || sheet != nil || m.tab != .bible, initial: true) { _, h in auto.hold = h }
         .onChange(of: dragging) { _, d in holding = d; if !d { grab = nil; pressedAt = Date() } }
         .fullScreenCover(isPresented: $slides) { SlideshowView { b, c, v in open(b, c, verse: v) }.carry(m, p) }
+        .onAppear { if let x = UserDefaults.standard.string(forKey: "openStrongs") { sheet = .strongs("word", x) } }      // a launch argument only, like openTab
         .sheet(item: $sheet, onDismiss: { if sheet == nil, wordSel == nil, !holding { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { if sheet == nil, !holding { withAnimation { wordMenu = nil } } } } }) { s in sheetView(s).carry(m, p) }
         .onChange(of: m.book) { selected = []; wordMenu = nil; wordSel = nil; holding = false }
         .onChange(of: m.chapter) { selected = []; wordMenu = nil; wordSel = nil; holding = false }
@@ -382,7 +383,7 @@ struct ReaderView: View {
         case .history: SpotsView(title: "History", bookmarks: false) { b, c, v in open(b, c, verse: v) }
         case .sync: SyncView()
         case .icloud: CloudView()
-        case .strongs(let w, let id): StrongsView(word: w, id: id, highlight: wordMenu == nil ? nil : highlightHeld).presentationDetents([.medium, .large])
+        case .strongs(let w, let id): StrongsView(word: w, id: id, highlight: wordMenu == nil ? nil : highlightHeld) { b, c, v in open(b, c, verse: v) }.presentationDetents([.medium, .large])
         case .image(let t, let r): VerseImageSheet(text: t, ref: r)
         }
     }

@@ -10,7 +10,8 @@ struct MyBibleApp: App {
     init() { Notices.shared.start() }
     var body: some Scene {
         WindowGroup { Root().environment(model).onOpenURL { model.openLink($0) }.task { model.macFolders() } }
-            .commands { Keys(m: model) }
+            .defaultSize(width: 1180, height: 820)
+        .commands { Keys(m: model) }
             .onChange(of: phase) { _, p in if p == .active { model.takeTicks(); model.remind(); Task { await model.syncNow(); await model.cloudSync() } } else if p == .background { model.share(); Task { await model.cloudSync() } } }
     }
 }

@@ -86,19 +86,19 @@ final class Shelf {
                     if isDir { e.skipDescendants() }
                     guard ext == "epub" || ext == "pdf" else { continue }
                     let rel = String(u.path.dropFirst(root.path.count + 1))
-                    let parts = rel.split(separator: "/").map(String.init)
-                    let author = parts.count > 1 ? parts[0].trimmingCharacters(in: .whitespaces) : ""
-                    let file = (name as NSString).deletingPathExtension
-                    out.append(Book(id: BookFiles.fnv(rel), rel: rel, title: BookFiles.title(file, author), author: author, kind: ext, file: file, dir: isDir,
-                                    added: v?.creationDate?.timeIntervalSince1970 ?? 0))
+                    out.append(Book(rel: rel, dir: isDir, added: v?.creationDate?.timeIntervalSince1970 ?? 0))
                 }
             }
-            return out.sorted { $0.author == $1.author ? $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending : $0.author.localizedCaseInsensitiveCompare($1.author) == .orderedAscending }
+            return Self.sorted(out)
         }.value
-        if !found.isEmpty || books.isEmpty { books = found }
-        if let d = try? JSONSerialization.data(withJSONObject: found.map(\.dict)) { try? d.write(to: caches.appendingPathComponent("books.json")) }
         scanning = false
+        if stale { stale = false; return await scan() }        // a book was renamed while looking: look again
+        if !found.isEmpty || books.isEmpty { books = found }
+        keepList()
     }
+    @ObservationIgnored var stale = false
+    func keepList() { if let d = try? JSONSerialization.data(withJSONObject: books.map(\.dict)) { try? d.write(to: caches.appendingPathComponent("books.json")) } }
+    static func sorted(_ l: [Book]) -> [Book] { l.sorted { $0.author == $1.author ? $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending : $0.author.localizedCaseInsensitiveCompare($1.author) == .orderedAscending } }
 
     /// The book's files, downloading it from iCloud first if needed (this can take a while for a big book).
     func open(_ b: Book) async -> (any BookSource)? {
@@ -173,6 +173,7 @@ struct LibraryView: View {
     @State private var tab = "reading"
     @State private var picking = false
     @State private var reading: Book? = nil
+    @State private var renaming: Renaming? = nil
 
     var body: some View {
         NavigationStack {
@@ -214,6 +215,7 @@ struct LibraryView: View {
             }
             .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { r in if case .success(let u) = r { shelf.setFolder(u) } }
             .task { if shelf.hasFolder { await shelf.scan() } }
+            .sheet(item: $renaming) { r in RenameSheet(what: r).carry(m, p) }
             .fullScreenCover(item: $reading) { b in BookReader(book: b).carry(m, p) }
         }
         .tint(p.accent)
@@ -243,6 +245,8 @@ struct LibraryView: View {
             NavigationLink { ScrollView { grid(groups[a] ?? []) }.background(GlassBack()).navigationTitle(a).navigationBarTitleDisplayMode(.inline) } label: {
                 HStack { Text(a).foregroundStyle(p.ink); Spacer(); Text("\(groups[a]?.count ?? 0)").foregroundStyle(p.muted) }
             }.listRowBackground(p.pane)
+            .contextMenu { if let b = groups[a]?.first, !b.author.isEmpty { Button { renaming = .author(b) } label: { Label("Rename author", systemImage: "pencil") } } }
+            .swipeActions { if let b = groups[a]?.first, !b.author.isEmpty { Button { renaming = .author(b) } label: { Label("Rename", systemImage: "pencil") }.tint(p.accent) } }
         }
         .scrollContentBackground(.hidden).listStyle(.plain).navRoom()
     }
@@ -250,6 +254,10 @@ struct LibraryView: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 104, maximum: 150), spacing: 14, alignment: .top)], spacing: 18) {
             ForEach(list) { b in
                 Button { reading = b } label: { BookTile(book: b) }.buttonStyle(.plain)
+                    .contextMenu {
+                        Button { reading = b } label: { Label("Read", systemImage: "book") }
+                        Button { renaming = .book(b) } label: { Label("Rename book or author", systemImage: "pencil") }
+                    }
             }
         }
         .padding(16).padding(.bottom, NavBar.room)

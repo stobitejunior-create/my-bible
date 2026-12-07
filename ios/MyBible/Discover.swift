@@ -36,7 +36,8 @@ struct Makarios {
     /// The book in your library (the English one, if there are copies in other languages).
     func book(_ books: [Book]) -> Book? {
         guard !file.isEmpty else { return nil }
-        let same = books.filter { $0.kind == "epub" && $0.file.precomposedStringWithCanonicalMapping == file }
+        let names = AppModel.shared.namesNow(file)       // it may have been renamed in the Library
+        let same = books.filter { $0.kind == "epub" && names.contains($0.file.precomposedStringWithCanonicalMapping) }
         return same.first { $0.rel.contains("English") } ?? same.first
     }
 }

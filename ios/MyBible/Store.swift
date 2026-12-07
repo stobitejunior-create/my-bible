@@ -50,6 +50,7 @@ final class AppModel {
     var compare = UserDefaults.standard.string(forKey: "compare") ?? "" { didSet { save("compare", compare) } }
     var autoSpeed = UserDefaults.standard.object(forKey: "autoSpeed") as? Double ?? 1 { didSet { save("autoSpeed", autoSpeed) } }
     var autoStart = false               // asks the Bible page to start scrolling by itself
+    var ask: MenuAsk? = nil               // what a menu or keyboard shortcut asked for
     var speechRate = UserDefaults.standard.object(forKey: "speechRate") as? Double ?? 1 { didSet { save("speechRate", speechRate) } }
 
     // tabs

@@ -75,6 +75,11 @@ struct ReaderView: View {
         .onChange(of: m.fontSize) { wordMenu = nil; wordSel = nil }
         .onChange(of: m.paragraphs) { wordMenu = nil; wordSel = nil; selected = [] }
         .onChange(of: m.autoStart) { _, go in if go { m.autoStart = false; sheet = nil; speaker.stop(); selected = []; wordSel = nil; withAnimation(.snappy) { auto.start() } } }
+        .onChange(of: m.ask) { _, a in
+            guard let a else { return }; m.ask = nil
+            switch a { case .search: sheet = .search; case .books: sheet = .books; case .versions: sheet = .versions; case .settings: sheet = .settings
+            case .next: if sheet == nil { turn(1) }; case .back: if sheet == nil { turn(-1) }; case .listen: if speaker.on { speaker.stop() } else { auto.stop(); listen() } }
+        }
         .onChange(of: !selected.isEmpty || picking || sheet != nil || m.tab != .bible, initial: true) { _, h in auto.hold = h }
         .onChange(of: dragging) { _, d in holding = d; if !d { grab = nil; pressedAt = Date() } }
         .fullScreenCover(isPresented: $slides) { SlideshowView { b, c, v in open(b, c, verse: v) }.carry(m, p) }

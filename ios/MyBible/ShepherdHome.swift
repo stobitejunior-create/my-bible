@@ -10,7 +10,8 @@ struct ShepherdView: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
     @Environment(\.openURL) private var openURL
-    @State private var part = UserDefaults.standard.string(forKey: "openPart") ?? "dash"
+    private var part: String { m.shepPart }
+    @State private var width: CGFloat = 0
     @State private var filter = "all"
     @State private var q = ""
     @State private var path: [String] = []
@@ -34,8 +35,8 @@ struct ShepherdView: View {
         let f = m.flock
         NavigationStack(path: $path) {
             VStack(spacing: 0) {
-                Picker("", selection: $part) { Text("Dashboard").tag("dash"); Text("People").tag("people"); Text("Church").tag("church") }
-                    .pickerStyle(.segmented).padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: 680)
+                if !Mac.on { Picker("", selection: Binding(get: { m.shepPart }, set: { m.shepPart = $0 })) { Text("Dashboard").tag("dash"); Text("People").tag("people"); Text("Church").tag("church") }
+                    .pickerStyle(.segmented).padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: 680) }
                 switch part {
                 case "people": people(f)
                 case "church": church(f)
@@ -43,7 +44,8 @@ struct ShepherdView: View {
                 }
             }
             .background(GlassBack())
-            .navigationTitle("Shepherding").navigationBarTitleDisplayMode(.inline)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .navigationTitle(!Mac.on ? "Shepherding" : part == "people" ? "People" : part == "church" ? "Church" : "Dashboard").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button { rhythm = true } label: { Image(systemName: "slider.horizontal.3") }.accessibilityLabel("How often") }
                 ToolbarItem(placement: .topBarLeading) { Button { notify = true } label: { Image(systemName: quiet ? "bell" : "bell.fill") }.accessibilityLabel("Notifications") }
@@ -61,12 +63,14 @@ struct ShepherdView: View {
         .onChange(of: m.shepGo, initial: true) { _, g in
             guard let g else { return }
             m.shepGo = nil; praying = false; adding = nil; logging = nil; planning = nil; rhythm = false; notify = false
-            if g.hasPrefix("person/") { path = [String(g.dropFirst(7))] } else { path = []; part = g == "church" ? "church" : "dash"; if g == "church" { day = Self.lastSunday() }; if g == "pray", !m.flock.toPray.isEmpty { Task { try? await Task.sleep(for: .milliseconds(400)); praying = true } } }
+            if g.hasPrefix("person/") { path = [String(g.dropFirst(7))] } else { path = []; m.shepPart = ["church", "people"].contains(g) ? g : "dash"; if g == "church" { day = Self.lastSunday() }; if g == "pray", !m.flock.toPray.isEmpty { Task { try? await Task.sleep(for: .milliseconds(400)); praying = true } } }
         }
         .onAppear { if UserDefaults.standard.bool(forKey: "openPerson"), path.isEmpty, let x = m.flock.here.first { path = [x.id] } }      // a launch argument only, like openPart
     }
-    private func page(@ViewBuilder _ c: () -> some View) -> some View {
-        ScrollView { VStack(alignment: .leading, spacing: 22) { c() }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 24).frame(maxWidth: 680).frame(maxWidth: .infinity) }
+    /// How many columns the dashboard has (the Mac only; one everywhere else).
+    private var columns: Int { !Mac.on || width < 780 ? 1 : width < 1300 ? 2 : 3 }
+    private func page(_ wide: CGFloat = Mac.on ? 1500 : 680, @ViewBuilder _ c: () -> some View) -> some View {
+        ScrollView { VStack(alignment: .leading, spacing: 22) { c() }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 24).frame(maxWidth: wide).frame(maxWidth: .infinity) }
             .navRoom().scrollDismissesKeyboard(.immediately)
     }
     /// A titled group of rows in one pane.
@@ -94,9 +98,11 @@ struct ShepherdView: View {
         let missing = f.missing, visits = did.filter { LogKind.of($0.kind).visit }.count
         let rings = Duty.allCases.map { d in (d: d, done: d == .pray ? prayed.count : d == .visit ? visits : did.count - visits, left: (late + today).filter { $0.duty == d }.count) }
         return ScrollViewReader { proxy in
-            page {
+            let first = Group {
                 hero(rings: rings, late: late.count, today: today.count, soon: soon.count + cakes.count) { id in withAnimation { proxy.scrollTo(id, anchor: .top) } }
                 if f.here.isEmpty { welcome } else if quiet { remindMe }
+            }
+            let due = Group {
                 if !work(late).isEmpty { group("Past due", work(late).count, late: true) { rows(work(late), f) }.id("late") }
                 if !f.here.isEmpty {
                     group("Today", work(today).count) {
@@ -105,7 +111,11 @@ struct ShepherdView: View {
                         if work(today).isEmpty && cake.isEmpty { note(work(late).isEmpty ? "No one to follow up or visit today." : "Nothing new today. Catch up on what’s past due.") }
                     }.id("today")
                 }
+            }
+            let pray = Group {
                 prayer(f, late: late.filter { $0.duty == .pray }, today: today.filter { $0.duty == .pray }, prayed: prayed).id("pray")
+            }
+            let after = Group {
                 if !did.isEmpty { group("Done today", did.count) { ForEach(did) { l in if let x = f.person(l.pid) { doneRow(l, x, f) } } } }
                 if !missing.isEmpty {
                     group("Missing from church", missing.count) {
@@ -114,11 +124,19 @@ struct ShepherdView: View {
                         }
                     }
                 }
-                if !f.here.isEmpty { ahead(f, now, soon, cakes).id("soon") }
-                if !f.here.isEmpty { everyone(f) }
+            }
+            let soonest = Group { if !f.here.isEmpty { ahead(f, now, soon, cakes).id("soon") } }
+            let often = Group { if !f.here.isEmpty { everyone(f) } }
+            page(columns == 1 ? 680 : columns == 2 ? 1180 : 1640) {
+                switch columns {
+                case 3: HStack(alignment: .top, spacing: 28) { col { first; often }; col { due; after }; col { pray; soonest } }
+                case 2: HStack(alignment: .top, spacing: 28) { col { first; pray; often }; col { due; soonest; after } }
+                default: first; due; pray; after; soonest; often
+                }
             }
         }
     }
+    private func col(@ViewBuilder _ c: () -> some View) -> some View { VStack(alignment: .leading, spacing: 22) { c() }.frame(maxWidth: .infinity, alignment: .top) }
     /// Today at a glance: a ring each for following up, visiting and praying.
     private func hero(rings: [(d: Duty, done: Int, left: Int)], late: Int, today: Int, soon: Int, _ go: @escaping (String) -> Void) -> some View {
         let left = late + today, done = rings.reduce(0) { $0 + $1.done }
@@ -283,7 +301,8 @@ struct ShepherdView: View {
             Button { Task { @MainActor in if await Remind.allow() { for r in [Remind.morning, .evening, .pray, .visit, .birthday, .badge] { r.on = true }; m.remind(); withAnimation { quiet = false } }; notify = true } } label: { Text("Turn on").font(.system(size: 14.5, weight: .semibold)).foregroundStyle(.white).padding(.horizontal, 18).frame(height: 40).background(Capsule().fill(p.accent)) }.buttonStyle(Press())
         }.padding(16).pane(p, RoundedRectangle(cornerRadius: 26, style: .continuous))
     }
-    private var welcome: some View {
+    @ViewBuilder private var welcome: some View {
+        if !m.cloudOn { ConnectCard() }
         VStack(alignment: .leading, spacing: 12) {
             Text("Add the people you care for").font(.system(size: 18, weight: .semibold)).foregroundStyle(p.ink)
             Text("Choose how often to follow up, visit and pray. Each one shows here when it’s due. Tick it, and it comes round again.").font(.system(size: 14.5)).foregroundStyle(p.muted)

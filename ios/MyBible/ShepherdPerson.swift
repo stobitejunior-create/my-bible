@@ -123,7 +123,7 @@ struct PersonView: View {
                     about(x)
                     history(f, x)
                 }.padding(.horizontal, 16)
-            }.padding(.bottom, 24).frame(maxWidth: 680).frame(maxWidth: .infinity)
+            }.padding(.bottom, 24).frame(maxWidth: Mac.on ? 900 : 680).frame(maxWidth: .infinity)
         }
         .ignoresSafeArea(.container, edges: .top)
         .background(GlassBack()).navRoom().scrollDismissesKeyboard(.interactively)

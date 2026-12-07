@@ -3,7 +3,7 @@
 import SwiftUI
 
 /// What a menu asks the Bible page to do.
-enum MenuAsk: String { case search, books, versions, settings, next, back, listen }
+enum MenuAsk: String { case search, books, versions, settings, next, back, listen, marks, bookmarks, history }
 
 struct Keys: Commands {
     let m: AppModel
@@ -24,6 +24,7 @@ struct Keys: Commands {
             Button("Smaller Text") { m.fontSize = max(14, m.fontSize - 1) }.keyboardShortcut("-")
             ask("Reading Settings", .settings, "t")
         }
+        CommandGroup(replacing: .sidebar) { Button(m.sideOff ? "Show Sidebar" : "Hide Sidebar") { withAnimation(.snappy) { m.sideOff.toggle() } }.keyboardShortcut("s", modifiers: [.command, .control]) }
         CommandMenu("Go") {
             ForEach(Array(AppTab.allCases.enumerated()), id: \.offset) { i, t in Button(t.name) { m.tab = t }.keyboardShortcut(KeyEquivalent(Character("\(i + 1)"))) }
         }

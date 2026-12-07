@@ -2,11 +2,18 @@
 
 import SwiftUI
 
+/// How wide the words go across a big screen.
+struct WidthRow: View {
+    @Binding var width: Double
+    var body: some View { HStack(spacing: 12) { Image(systemName: "arrow.right.and.line.vertical.and.arrow.left"); Slider(value: $width, in: 560...2200, step: 40).accessibilityLabel("Page width"); Image(systemName: "arrow.left.and.line.vertical.and.arrow.right") } }
+}
+
 struct SettingsSheet: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
     @Environment(\.dismiss) private var dismiss
     @State private var pickCompare = false
+    @AppStorage("readWidth") private var readWidth = Mac.readWidth
     var body: some View {
         @Bindable var m = m
         NavigationStack {
@@ -21,6 +28,7 @@ struct SettingsSheet: View {
                         Text("A").font(.system(size: 24))
                     }
                     Picker("Font", selection: $m.font) { ForEach(Fonts.all, id: \.id) { f in Text(f.name).font(Fonts.font(f.id, 17)).tag(f.id) } }
+                    if UIDevice.current.userInterfaceIdiom != .phone { WidthRow(width: $readWidth) }
                     Picker("Line spacing", selection: $m.spacing) { ForEach(Fonts.spacing, id: \.id) { Text($0.name).tag($0.id) } }.pickerStyle(.segmented)
                 }
                 Section {
@@ -68,6 +76,7 @@ struct SearchView: View {
     @State private var total = 0
     @State private var asked = ""          // what the results are for
     @State private var task: Task<Void, Never>?
+    @FocusState private var typing: Bool
     var body: some View {
         NavigationStack {
             List {
@@ -87,6 +96,8 @@ struct SearchView: View {
             }
             .scrollContentBackground(.hidden).background(GlassBack())
             .searchable(text: $q, placement: .navigationBarDrawer(displayMode: .always), prompt: "Words, or John 3:16")
+            .searchFocused($typing)
+            .task { try? await Task.sleep(for: .milliseconds(350)); typing = true }       // ready to type
             .autocorrectionDisabled().textInputAutocapitalization(.never)
             .onSubmit(of: .search) { if let r = Bible.parse(q) { open(r.0, r.1, r.2) } }
             .onChange(of: q) { run() }.onChange(of: ver) { run() }
@@ -146,7 +157,7 @@ struct MenuSheet: View {
                 Section {
                     row("iCloud Drive", "icloud", m.cloudOn ? "On" : "Off") { go(.icloud) }
                     if m.syncOn { row("Sync", "arrow.triangle.2.circlepath", "On") { go(.sync) } }
-                } footer: { Text("iCloud Drive keeps your highlights, notes, bookmarks and Shepherding the same on your iPhone and iPad. Choose the same folder on both.") }
+                } footer: { Text("iCloud Drive keeps your highlights, notes, bookmarks and Shepherding the same on your iPhone, iPad and Mac. Choose the same folder on each.") }
             }
             .scrollContentBackground(.hidden).background(GlassBack())
             .navigationTitle("Bible").navigationBarTitleDisplayMode(.inline)
@@ -227,7 +238,7 @@ struct SpotsView: View {
                         }
                     }.listRowBackground(p.pane)
                 }
-                .onDelete { idx in if bookmarks { for i in idx.sorted(by: >) { let s = m.bookmarks[i]; m.toggleBookmark(s.b, s.c, s.v) } } }
+                .onDelete(perform: !bookmarks ? nil : { idx in for i in idx.sorted(by: >) { let s = m.bookmarks[i]; m.toggleBookmark(s.b, s.c, s.v) } })
             }
             .scrollContentBackground(.hidden).background(GlassBack())
             .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
@@ -295,6 +306,21 @@ struct SyncView: View {
     }
 }
 
+/// Shown where things are empty because this device isn't sharing with your others yet.
+struct ConnectCard: View {
+    @Environment(AppModel.self) private var m
+    @Environment(\.palette) private var p
+    @State private var picking = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("This device isn’t connected yet", systemImage: "icloud").font(.system(size: 18, weight: .semibold)).foregroundStyle(p.ink)
+            Text("To see your people, highlights and notes from your other devices, choose the iCloud Drive folder they use. It has “\(AppModel.cloudFile)” in it.").font(.system(size: 14.5)).foregroundStyle(p.muted)
+            Button { picking = true } label: { Label("Choose the folder", systemImage: "folder") }.buttonStyle(PillStyle(p: p, primary: true))
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(18).pane(p, RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { r in if case .success(let u) = r { m.setCloudFolder(u) } }
+    }
+}
+
 /// Save highlights, notes and bookmarks in an iCloud Drive folder, so the iPhone and iPad share them.
 struct CloudView: View {
     @Environment(AppModel.self) private var m
@@ -309,7 +335,7 @@ struct CloudView: View {
                         LabeledContent("Folder", value: m.cloudFolder)
                         LabeledContent("Saved", value: m.cloudAt > 0 ? Date(timeIntervalSince1970: m.cloudAt / 1000).formatted(.relative(presentation: .named)) : "Not yet")
                         if !m.cloudError.isEmpty { Text(m.cloudError).foregroundStyle(.red).font(.system(size: 13)) }
-                    } footer: { Text("Your highlights, notes, bookmarks and Shepherding are in “\(AppModel.cloudFile)” in this folder. Pick the same folder on your other iPhone or iPad.") }
+                    } footer: { Text("Your highlights, notes, bookmarks and Shepherding are in “\(AppModel.cloudFile)” in this folder. Pick the same folder on your other devices.") }
                     Section {
                         Button("Save now") { Task { await m.cloudSync() } }
                         Button("Pick another folder") { picking = true }
@@ -318,7 +344,7 @@ struct CloudView: View {
                 } else {
                     Section {
                         Button { picking = true } label: { Label("Choose an iCloud Drive folder", systemImage: "folder.badge.plus") }
-                    } footer: { Text("Pick (or make) a folder in iCloud Drive, such as “Bible”. The app keeps your highlights, notes, bookmarks and Shepherding there, and your iPhone, iPad and Mac stay the same when they both use that folder.") }
+                    } footer: { Text("Pick (or make) a folder in iCloud Drive, such as “Bible”. The app keeps your highlights, notes, bookmarks and Shepherding there, and your iPhone, iPad and Mac stay the same when they all use that folder.") }
                 }
             }
             .scrollContentBackground(.hidden).background(GlassBack())

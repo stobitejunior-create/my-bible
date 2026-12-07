@@ -275,8 +275,13 @@ struct VersionPicker: View {
         .tint(p.accent)
     }
     private func item(_ v: Bible.Version) -> some View {
-        Button { if compare { m.compare = v.id } else { m.version = v.id }; dismiss() } label: { row(v.abbr, v.name, (compare ? m.compare : m.version) == v.id) }
+        Button { pick(v.id) } label: { row(v.abbr, v.name, (compare ? m.compare : m.version) == v.id) }
             .listRowBackground(p.pane)
+    }
+    /// Read the version in first, so the page doesn't stop while it loads.
+    private func pick(_ id: String) {
+        dismiss()
+        Task { @MainActor in _ = await Task.detached(priority: .userInitiated) { Bible.text(id).count }.value; if compare { m.compare = id } else { m.version = id } }
     }
     private func row(_ a: String, _ n: String, _ on: Bool) -> some View {
         HStack {

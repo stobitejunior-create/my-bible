@@ -248,7 +248,6 @@ extension Date {
 
 extension AppModel {
     static func newID() -> String { UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased() }
-    var flock: Flock { Flock(shep) }
     private func keepDoc(_ d: ShepDoc) { shep[d.key] = d; tomb[d.key] = nil; put(d.key, d.dict); persist(); remind() }
     func save(_ x: Person) { var x = x; x.t = now; keepDoc(.person(x)) }
     func save(_ x: PrayerRequest) { var x = x; x.t = now; keepDoc(.request(x)) }

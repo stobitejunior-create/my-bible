@@ -4,7 +4,7 @@ import SwiftUI
 
 // MARK: paragraphs
 /// One verse inside a paragraph.
-struct FlowVerse: Identifiable { let n: Int; let text: AttributedString; var whole: Color?, fills: [Int: Color], sel: ClosedRange<Int>?, tint: Color?, note: Bool; var id: Int { n } }
+struct FlowVerse: Identifiable { let n: Int; let text: Text; var whole: Color?, fills: [Int: Color], sel: ClosedRange<Int>?, tint: Color?, note: Bool; var id: Int { n } }
 
 struct FlowRow: View {
     @Environment(AppModel.self) private var m
@@ -16,7 +16,7 @@ struct FlowRow: View {
     var body: some View {
         let first = verses.first?.n ?? 1
         Self.join(verses.flatMap { v -> [Text] in
-            [Text("\(v.n)\u{00A0}").font(.system(size: max(10, m.fontSize * 0.58), weight: .medium).monospacedDigit()).foregroundColor(v.note ? p.accent : p.faint).baselineOffset(m.fontSize * 0.28), VerseText.wordText(v.text, verse: v.n), Text("  ")]
+            [Text("\(v.n)\u{00A0}").font(.system(size: max(10, m.fontSize * 0.58), weight: .medium).monospacedDigit()).foregroundColor(v.note ? p.accent : p.faint).baselineOffset(m.fontSize * 0.28), v.text, Text("  ")]
         })
             .font(Fonts.font(m.font, m.fontSize)).foregroundStyle(p.ink)
             .lineSpacing(Fonts.lineSpacing(m.spacing, m.fontSize))

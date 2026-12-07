@@ -74,7 +74,7 @@ struct ShuffleView: View {
                     HStack(spacing: 10) { actions }.disabled(spinning)
                     Button { slides = true } label: { Label("Full-screen verses", systemImage: "play.rectangle").frame(maxWidth: .infinity) }.buttonStyle(PillStyle(p: p)).padding(.top, 10)
                 }
-                .padding(20).frame(maxWidth: 560).frame(maxWidth: .infinity)
+                .padding(20).frame(maxWidth: Mac.on ? 720 : 560).frame(maxWidth: .infinity)
             }
             .navRoom().background(GlassBack())
             .navigationTitle("Shuffle").navigationBarTitleDisplayMode(.inline)

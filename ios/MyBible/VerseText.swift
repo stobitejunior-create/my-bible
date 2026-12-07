@@ -53,7 +53,7 @@ enum VerseText {
         }
     }
 
-    struct Style { var red: Color; var ink: Color; var faint: Color; var underline: Color; var showRed: Bool; var strongs: Bool; var godOnly: Bool }
+    struct Style: Hashable { var red: Color; var ink: Color; var faint: Color; var underline: Color; var showRed: Bool; var strongs: Bool; var godOnly: Bool }
 
     /// The verse body (titles left out) as styled text.
     static func body(_ s: String, _ st: Style) -> AttributedString {

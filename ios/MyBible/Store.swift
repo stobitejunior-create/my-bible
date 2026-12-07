@@ -56,11 +56,17 @@ final class AppModel {
     // tabs
     var tab = AppTab(rawValue: UserDefaults.standard.string(forKey: "openTab") ?? "") ?? .bible      // never saved: only a launch argument (-openTab shepherd -openPart people), to look at a screen from the Mac
     var shepGo: String? = nil           // a notification or widget asks Shepherding to open here
+    var shepPart = UserDefaults.standard.string(forKey: "openPart") ?? "dash"      // dash, people or church
+    var libHome = 0                     // the Mac sidebar asks the Library to go back to its first page
+    var sideOff = UserDefaults.standard.bool(forKey: "sideOff") { didSet { save("sideOff", sideOff) } }
     var navHidden = false               // the Bible hides the bottom bar while you read down
     var jump: Spot? = nil               // another tab asks the Bible to open here (chapter 0-based; v 0 = the whole chapter)
 
     /// Shepherding, by document id: people, prayer requests and log entries
-    var shep: [String: ShepDoc] = [:]
+    var shep: [String: ShepDoc] = [:] { didSet { sorted = nil } }
+    @ObservationIgnored private var sorted: Flock?
+    /// Everyone and everything about them, sorted once for each change.
+    var flock: Flock { let s = shep; if let f = sorted { return f }; let f = Flock(s); sorted = f; return f }
     var marks: [String: Mark] = [:]
     var bookmarks: [Spot] = []
     var bookmarksT: Double = 0          // when the bookmarks list last changed
@@ -127,7 +133,19 @@ final class AppModel {
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d.appendingPathComponent("state.json")
     }
+    @ObservationIgnored private let saver = DispatchQueue(label: "save", qos: .utility)
+    @ObservationIgnored private var saving = false
+    @ObservationIgnored private var edits = 0            // goes up with every change
+    /// Save in a moment, away from the screen; changes that come together are saved once.
     func persist() {
+        edits += 1
+        if saving { return }; saving = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [self] in if saving { write() } }
+    }
+    /// Save now, and wait for it: the app is being left.
+    func flush() { if saving { write() }; saver.sync {} }
+    private func write() {
+        saving = false
         let s: [String: Any] = [
             "marks": marks.mapValues { $0.dict },
             "bookmarks": bookmarks.map { ["b": $0.b, "c": $0.c, "v": $0.v, "t": $0.t] },
@@ -135,7 +153,8 @@ final class AppModel {
             "bookmarksT": bookmarksT, "tomb": tomb, "rpos": rpos, "shep": shepPlain,
             "session": session ?? NSNull(), "outbox": outbox, "syncLast": syncLast, "syncAt": syncAt,
         ]
-        if let d = try? JSONSerialization.data(withJSONObject: s) { try? d.write(to: stateURL, options: .atomic) }
+        let u = stateURL
+        saver.async { if let d = try? JSONSerialization.data(withJSONObject: s) { try? d.write(to: u, options: .atomic) } }
     }
     private func loadState() {
         guard let d = try? Data(contentsOf: stateURL), let s = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
@@ -320,6 +339,7 @@ final class AppModel {
     var cloudOn: Bool { !cloudFolder.isEmpty }
     @ObservationIgnored private var cloudTask: Task<Void, Never>?
     @ObservationIgnored private var cloudBusy = false
+    @ObservationIgnored private var cloudSeen: (file: Data, edits: Int)?      // the file and our changes, the last time they agreed
     static let cloudFile = "My Bible.json"
 
     @MainActor func setCloudFolder(_ url: URL) {
@@ -361,10 +381,13 @@ final class AppModel {
         let twins: [Data] = await Task.detached { Self.coordinated(dir) {
             (NSFileVersion.unresolvedConflictVersionsOfItem(at: file) ?? []).compactMap { v in let d = try? Data(contentsOf: v.url); if d != nil { v.isResolved = true; try? v.remove() }; return d }
         } }.value
+        if twins.isEmpty, let s = cloudSeen, s.edits == edits, s.file == theirs { if !cloudError.isEmpty { cloudError = "" }; cloudAt = now; return }
         for d in twins { if let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { merge(j) } }
         var theirPhotos: [String: Double] = [:]
-        if let theirs, let j = try? JSONSerialization.jsonObject(with: theirs) as? [String: Any] { merge(j); theirPhotos = (j["photoT"] as? [String: NSNumber] ?? [:]).mapValues(\.doubleValue) }
+        let old: [String: Any]? = await Task.detached { theirs.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } }.value
+        if let j = old { merge(j); theirPhotos = (j["photoT"] as? [String: NSNumber] ?? [:]).mapValues(\.doubleValue) }
         await cloudPhotos(dir, theirPhotos)
+        let mine = edits
         let doc: [String: Any] = [
             "app": "My Bible", "v": 1, "t": now,
             "marks": marks.mapValues { $0.dict }, "tomb": tomb, "shep": shepPlain, "photoT": photoTimes,
@@ -372,11 +395,13 @@ final class AppModel {
             "history": history.prefix(100).map { ["b": $0.b, "c": $0.c, "t": $0.t] }, "rpos": rpos,
         ]
         // nothing new to say: leave the file alone, so the devices don't keep writing over each other
-        if let theirs, var old = try? JSONSerialization.jsonObject(with: theirs) as? [String: Any] {
-            var new = doc; old["t"] = nil; new["t"] = nil
-            if let a = try? JSONSerialization.data(withJSONObject: old, options: .sortedKeys), let b = try? JSONSerialization.data(withJSONObject: new, options: .sortedKeys), a == b { cloudError = ""; cloudAt = now; return }
-        }
-        guard let out = try? JSONSerialization.data(withJSONObject: doc, options: [.sortedKeys]) else { return }
+        let (same, made): (Bool, Data?) = await Task.detached {
+            if var old { var new = doc; old["t"] = nil; new["t"] = nil
+                if let a = try? JSONSerialization.data(withJSONObject: old, options: .sortedKeys), let b = try? JSONSerialization.data(withJSONObject: new, options: .sortedKeys), a == b { return (true, nil) } }
+            return (false, try? JSONSerialization.data(withJSONObject: doc, options: [.sortedKeys]))
+        }.value
+        if same { cloudError = ""; cloudAt = now; cloudSeen = theirs.map { ($0, mine) }; return }
+        guard let out = made else { return }
         let wrote: String? = await Task.detached { Self.coordinated(dir) { () -> String? in
             var err: NSError?, fail: String?
             NSFileCoordinator().coordinate(writingItemAt: file, options: .forReplacing, error: &err) { u in
@@ -384,8 +409,7 @@ final class AppModel {
             }
             return fail ?? err?.localizedDescription
         } }.value
-        if let wrote { cloudError = wrote } else { cloudError = ""; cloudAt = now }
-        persist()
+        if let wrote { cloudError = wrote } else { cloudError = ""; cloudAt = now; cloudSeen = (out, mine) }
     }
     /// Photos are files of their own in "My Bible Photos", written only when they change.
     @MainActor private func cloudPhotos(_ dir: URL, _ theirs: [String: Double]) async {
@@ -401,6 +425,7 @@ final class AppModel {
             return out
         } }.value
         for (id, d) in got { let x = ShepDoc.photo(Photo(pid: id, d: d.base64EncodedString(), t: want[id] ?? now)); shep[x.key] = x; tomb[x.key] = nil; put(x.key, x.dict); storePhoto(id) }
+        if !got.isEmpty { persist() }
     }
     nonisolated private static func coordinated<T>(_ dir: URL, _ f: () -> T) -> T {
         let ok = dir.startAccessingSecurityScopedResource(); defer { if ok { dir.stopAccessingSecurityScopedResource() } }
@@ -433,7 +458,8 @@ final class AppModel {
         if changed { followNames() }
         let theirs = Self.spots(j["history"])
         if !theirs.isEmpty {
-            history = Array((history + theirs).sorted { $0.t > $1.t }.reduce(into: [Spot]()) { acc, s in if !acc.contains(where: { $0.b == s.b && $0.c == s.c && abs($0.t - s.t) < 1 }) && (acc.last.map { $0.b != s.b || $0.c != s.c } ?? true) { acc.append(s) } }.prefix(100))
+            let all = Array((history + theirs).sorted { $0.t > $1.t }.reduce(into: [Spot]()) { acc, s in if !acc.contains(where: { $0.b == s.b && $0.c == s.c && abs($0.t - s.t) < 1 }) && (acc.last.map { $0.b != s.b || $0.c != s.c } ?? true) { acc.append(s) } }.prefix(100))
+            if all != history { history = all; persist() }
         }
         if changed { persist(); remind() }
     }

@@ -1,43 +1,17 @@
-// Books that stand at an angle, with their pages showing, and (on the Mac) a page about each book: its cover, what it is
-// about, its details, and a shelf of the author's other books down the side.
+// Books standing on a shelf, and a page about each book, with a button for each copy you have (EPUB, PDF): its cover, what it is about, its details, and a shelf
+// of the author's other books down the side.
 
 import SwiftUI
 import PDFKit
 
-/// A cover turned a little to the side, with the edge of the pages and a shadow. Point at it and it turns to face you.
-struct TiltedBook: View {
-    let book: Book; var big = false
-    @State private var over = false
+/// A cover facing you in its own shape, standing on the same line as its neighbours, with a soft shadow (as in Apple Books).
+struct StandingBook: View {
+    let book: Book; var corner: CGFloat = 4
     var body: some View {
-        let turn = over ? 8.0 : 24.0
-        // the book takes the same room as a flat 2:3 cover: the cover is a little smaller, leaving space for the pages
-        Color.clear.aspectRatio(2 / 3, contentMode: .fit).overlay {
-            GeometryReader { g in
-                let w = g.size.width * 0.99, h = w * 1.5, edge = w * (over ? 0.045 : 0.1), y = (g.size.height - h) / 2
-                ZStack(alignment: .topLeading) {
-                    // the shadow it throws on the table
-                    Ellipse().fill(.black.opacity(0.38)).frame(width: w * 0.95, height: h * 0.05).blur(radius: w * 0.04).offset(x: w * 0.2, y: h * 0.965)
-                    PageEdge(drop: edge * 0.22)
-                        .fill(LinearGradient(colors: [Color(white: 0.72), Color(red: 0.96, green: 0.93, blue: 0.87), Color(red: 0.86, green: 0.82, blue: 0.75)], startPoint: .leading, endPoint: .trailing))
-                        .overlay { PageLines(drop: edge * 0.22).stroke(.black.opacity(0.1), lineWidth: 0.5) }
-                        .frame(width: edge, height: h).offset(x: w - 0.5)
-                    BookCover(book: book, words: true, corner: big ? 4 : 2)
-                        .overlay { LinearGradient(stops: [.init(color: .black.opacity(0.28), location: 0), .init(color: .white.opacity(0.22), location: 0.025), .init(color: .black.opacity(0.16), location: 0.055), .init(color: .clear, location: 0.1), .init(color: .clear, location: 0.8), .init(color: .white.opacity(0.1), location: 1)], startPoint: .leading, endPoint: .trailing).allowsHitTesting(false) }
-                        .frame(width: w, height: h)
-                        .rotation3DEffect(.degrees(-turn), axis: (0, 1, 0), anchor: .trailing, perspective: 0.45)
-                }.offset(x: -w * 0.1, y: y)
-            }
-        }
-        .contentShape(Rectangle())
-        .onHover { x in withAnimation(.snappy(duration: 0.3)) { over = x } }
+        Color.clear.aspectRatio(2 / 3, contentMode: .fit)
+            .overlay(alignment: .bottom) { BookCover(book: book, words: true, corner: corner, whole: true).background { RoundedRectangle(cornerRadius: corner).fill(.black.opacity(0.9)).padding(1).shadow(color: .black.opacity(0.24), radius: 7, y: 4) } }
+            .contentShape(Rectangle())
     }
-}
-/// The side of the pages, getting smaller as it goes back.
-private struct PageEdge: Shape { var drop: CGFloat
-    func path(in r: CGRect) -> Path { Path { p in p.move(to: .zero); p.addLine(to: CGPoint(x: r.maxX, y: drop)); p.addLine(to: CGPoint(x: r.maxX, y: r.maxY - drop)); p.addLine(to: CGPoint(x: 0, y: r.maxY)); p.closeSubpath() } }
-}
-private struct PageLines: Shape { var drop: CGFloat
-    func path(in r: CGRect) -> Path { Path { p in for k in [0.25, 0.42, 0.58, 0.75] { let x = r.width * k; p.move(to: CGPoint(x: x, y: drop * k)); p.addLine(to: CGPoint(x: x, y: r.maxY - drop * k)) } } }
 }
 
 /// What a book says about itself.
@@ -67,11 +41,11 @@ struct BookAbout: Sendable {
     }
     /// The first real paragraph, past the title and copyright pages.
     private static func first(_ e: Epub) -> String {
-        let skip = ["copyright", "©", "isbn", "rights reserved", "scripture quotations", "published by", "unless otherwise", "printed in", "permission", "www.", "dedicat", "ebook", "e-book", "your device", "trademark", "thank you for"]
+        let skip = ["copyright", "©", "isbn", "rights reserved", "scripture quotations", "published by", "unless otherwise", "printed in", "permission", "www.", "dedicat", "ebook", "e-book", "your device", "trademark", "thank you for", "document outline", "table of contents"]
         for i in e.spine.indices.prefix(14) {
             guard let t = e.src.text(e.spine[i]) else { continue }
             let low = t.lowercased(); if low.contains("rights reserved") || low.contains("isbn") { continue }
-            for g in BookFiles.groups(#"(?s)<p\b[^>]*>(.*?)</p>"#, t) { let s = plain(g.first ?? ""), l = s.lowercased(); if s.count > 160, !skip.contains(where: { l.contains($0) }) { return s } }
+            for g in BookFiles.groups(#"(?s)<p\b[^>]*>(.*?)</p>"#, t) { let s = plain(g.first ?? ""), l = s.lowercased(); if s.count > 160, l.components(separatedBy: "chapter ").count < 4, !skip.contains(where: { l.contains($0) }) { return s } }
         }
         return ""
     }
@@ -94,9 +68,12 @@ struct BookPage: View {
     @State private var about: BookAbout? = nil
     @State private var failed = false
     @State private var more = false
+    @State private var away = false        // still in iCloud
+    private var copies: [Book] { Shelf.shared.copies(book) }
+    private var here: Book { Shelf.shared.front(book) }       // the copy that stands on the shelf
     private var shelf: [Book] {
-        let l = Shelf.shared.books.filter { $0.author == book.author }
-        return l.count > 1 ? l : Array(Shelf.shared.byTitle.drop { $0.id != book.id }.prefix(20))
+        let l = Shelf.shared.byAuthor.first { $0.name == book.author }?.books ?? []
+        return l.count > 1 && l.contains(here) ? l : Array(Shelf.shared.byTitle.drop { $0.id != here.id }.prefix(20))
     }
     var body: some View {
         GeometryReader { g in
@@ -108,15 +85,24 @@ struct BookPage: View {
                         .padding(.horizontal, wide ? 48 : 26).padding(.top, wide ? max(36, (g.size.height - 620) / 2) : 26).padding(.bottom, NavBar.room + 30)
                         .frame(maxWidth: .infinity)
                 }
-                if wide { side.frame(width: 168) }
+                if wide { side.frame(width: 168).padding(.top, 1) }       // the 1 keeps it below the buttons at the top
             }
         }
         .background(GlassBack())
+        .keys { k in
+            guard m.tab == .library, let i = shelf.firstIndex(of: here) else { return false }
+            switch k { case .esc: dismiss(); case .right, .down: if i + 1 < shelf.count { withAnimation(.snappy) { book = shelf[i + 1] } }; case .left, .up: if i > 0 { withAnimation(.snappy) { book = shelf[i - 1] } }; default: return false }
+            return true
+        }
         .navigationTitle("").navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .primaryAction) { Button { BookShare.shared.share(book) } label: { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("Share book") } }
+        .toolbar { ToolbarItem(placement: .primaryAction) { 
+            if copies.count > 1 { Menu { ForEach(copies) { c in Button("Share \(c.label(copies))") { BookShare.shared.share(c) } } } label: { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("Share book") }
+            else { Button { BookShare.shared.share(book) } label: { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("Share book") }
+         } }
         .task(id: book.id) {
-            about = nil; failed = false; more = false
-            let b = book
+            about = nil; failed = false; away = false; more = false
+            // on a phone or iPad, looking at a book doesn't download it
+            guard let b = copies.first(where: { Shelf.shared.isLocal($0) }) ?? (Mac.on ? book : nil) else { away = true; return }
             guard let s = await Shelf.shared.open(b) else { if !Task.isCancelled { failed = true }; return }
             if Task.isCancelled { return }
             Shelf.shared.noteCover(b, s)
@@ -126,14 +112,23 @@ struct BookPage: View {
     }
     private func cover(_ w: CGFloat) -> some View {
         VStack(spacing: 26) {
-            Button { read(book) } label: {
-                TiltedBook(book: book, big: true).id(book.id + (about == nil ? "" : "+")).frame(width: w)
+            Button { read(Shelf.shared.last(book, m)) } label: {
+                StandingBook(book: book, corner: 6).id(book.id + (about == nil ? "" : "+")).frame(width: w)
                     .background { Circle().fill(p.ink.opacity(0.05)).frame(width: w * 1.3, height: w * 1.3) }
             }.buttonStyle(.plain).accessibilityLabel("Read \(book.title)")
-            Button { read(book) } label: { Text(pct.map { $0 > 0.995 ? "Read again" : "Continue · \(Int($0 * 100))%" } ?? "Read") }.buttonStyle(PillStyle(p: p, primary: true)).keyboardShortcut(.defaultAction)
+            let l = copies, last = Shelf.shared.last(book, m)
+            VStack(spacing: 10) {
+                ForEach(l) { c in
+                    let b = Button { read(c) } label: { Text(say(c, l)).lineLimit(1).fixedSize() }.buttonStyle(PillStyle(p: p, primary: c == last))
+                    if c == last { b.keyboardShortcut(.defaultAction) } else { b }
+                }
+            }
         }.padding(.horizontal, w * 0.15)
     }
-    private var pct: Double? { m.rpos[book.key]?["pct"] as? Double }
+    private func say(_ c: Book, _ l: [Book]) -> String {
+        let pct = m.rpos[c.key]?["pct"] as? Double, name = l.count > 1 ? " " + c.label(l) : ""
+        return pct.map { $0 > 0.995 ? "Read\(name) again" : "Continue\(name)" + ($0 < 0.01 ? "" : " · \(Int($0 * 100))%") } ?? "Read\(name)"
+    }
     private var words: some View {
         let parts = book.title.components(separatedBy: ": ")
         return VStack(alignment: .leading, spacing: 18) {
@@ -153,10 +148,11 @@ struct BookPage: View {
                 Rectangle().fill(p.line).frame(height: 1).padding(.vertical, 6)
                 LazyVGrid(columns: [GridItem(.flexible(), alignment: .topLeading), GridItem(.flexible(), alignment: .topLeading)], alignment: .leading, spacing: 14) {
                     ForEach(a.facts, id: \.0) { f in
-                        HStack(alignment: .firstTextBaseline, spacing: 10) { Text(f.0).fontWeight(.semibold).foregroundStyle(p.ink).frame(width: 74, alignment: .leading); Text(f.1).foregroundStyle(p.muted).textSelection(.enabled) }.font(.system(size: 13))
+                        HStack(alignment: .firstTextBaseline, spacing: 10) { Text(f.0).fontWeight(.semibold).foregroundStyle(p.ink).frame(width: 74, alignment: .leading); Text(f.0 == "Format" && Set(copies.map(\.kind)).count > 1 ? "EPUB and PDF" : f.1).foregroundStyle(p.muted).textSelection(.enabled) }.font(.system(size: 13))
                     }
                 }
-            } else if failed { Text("Couldn’t open this book. Check it opens in Finder, then try again.").font(.system(size: 14)).foregroundStyle(p.muted) }
+            } else if away { Text("This book is in iCloud. It downloads when you open it.").font(.system(size: 14)).foregroundStyle(p.muted) }
+            else if failed { Text("Couldn’t open this book. Check it opens in Finder, then try again.").font(.system(size: 14)).foregroundStyle(p.muted) }
             else { HStack(spacing: 10) { ProgressView(); Text("Getting the book…").font(.system(size: 14)).foregroundStyle(p.muted) } }
         }
     }
@@ -167,12 +163,12 @@ struct BookPage: View {
                     ForEach(shelf) { b in
                         Button { withAnimation(.snappy) { book = b } } label: {
                             VStack(spacing: 10) {
-                                TiltedBook(book: b).frame(width: 74)
+                                StandingBook(book: b, corner: 3).frame(width: 74)
                                 Text(b.title.components(separatedBy: ": ")[0]).font(.system(size: 11, weight: .semibold)).foregroundStyle(p.ink).multilineTextAlignment(.center).lineLimit(2)
                             }
-                            .padding(.vertical, 18).padding(.horizontal, 14).frame(maxWidth: .infinity)
-                            .background(b.id == book.id ? p.ink.opacity(0.05) : .clear)
-                            .overlay(alignment: .leading) { if b.id == book.id { Rectangle().fill(p.accent).frame(width: 3) } }
+                            .padding(.horizontal, 14).frame(maxWidth: .infinity).frame(height: 186)      // all the same, so a long shelf opens at the right book
+                            .background(b.id == here.id ? p.ink.opacity(0.05) : .clear)
+                            .overlay(alignment: .leading) { if b.id == here.id { Rectangle().fill(p.accent).frame(width: 3) } }
                             .contentShape(Rectangle())
                         }.buttonStyle(.plain).id(b.id)
                     }
@@ -180,7 +176,7 @@ struct BookPage: View {
             }
             .modifier(NoTopEdge())
             .overlay(alignment: .leading) { Rectangle().fill(p.line).frame(width: 1) }
-            .onAppear { r.scrollTo(book.id, anchor: .center) }
+            .task { try? await Task.sleep(for: .milliseconds(80)); r.scrollTo(here.id, anchor: .center) }
         }
     }
 }

@@ -7,12 +7,15 @@ import SwiftUI
 struct MyBibleApp: App {
     @State private var model = AppModel.shared
     @Environment(\.scenePhase) private var phase
-    init() { Notices.shared.start() }
+    init() {
+        Notices.shared.start()
+        NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { _ in AppModel.shared.flush() }
+    }
     var body: some Scene {
-        WindowGroup { Root().environment(model).onOpenURL { model.openLink($0) }.task { model.macFolders() } }
+        WindowGroup { Root().environment(model).onOpenURL { model.openLink($0) }.task { Mac.window(); model.macFolders() } }
             .defaultSize(width: 1180, height: 820)
-        .commands { Keys(m: model) }
-            .onChange(of: phase) { _, p in if p == .active { model.takeTicks(); model.remind(); Task { await model.syncNow(); await model.cloudSync() } } else if p == .background { model.share(); Task { await model.cloudSync() } } }
+            .commands { Keys(m: model) }
+            .onChange(of: phase) { _, p in if p == .active { model.takeTicks(); model.remind(); Task { await model.syncNow(); await model.cloudSync() } } else { model.flush(); if p == .background { model.share(); Task { await model.cloudSync() } } } }
     }
 }
 
@@ -22,19 +25,25 @@ struct Root: View {
     @State private var opened: Set<AppTab> = [.bible]     // a tab is made the first time you open it, then kept as you left it
     var body: some View {
         let p = Palette.of(m.theme, scheme)
+        HStack(spacing: 0) {
+        if Mac.on && !m.sideOff && !(m.fullScreen && m.tab == .bible) { MacSide().frame(width: 290).zIndex(1).transition(.move(edge: .leading)) }
         ZStack {
             ReaderView().modifier(TabPage(on: m.tab == .bible))
             if opened.contains(.library) { LibraryView().modifier(TabPage(on: m.tab == .library)) }
             if opened.contains(.shuffle) { ShuffleView().modifier(TabPage(on: m.tab == .shuffle)) }
             if opened.contains(.shepherd) { ShepherdView().modifier(TabPage(on: m.tab == .shepherd)) }
-            VStack { Spacer(); if m.tab != .bible || !m.navHidden { NavBar().transition(.move(edge: .bottom).combined(with: .opacity)) } }
-                .ignoresSafeArea(.keyboard)
+            if !Mac.on { VStack { Spacer(); if m.tab != .bible || !m.navHidden { NavBar().transition(.move(edge: .bottom).combined(with: .opacity)) } }
+                .ignoresSafeArea(.keyboard) }
+        }
         }
             .onChange(of: m.tab, initial: true) { _, t in opened.insert(t) }
             .environment(\.palette, p)
             .preferredColorScheme(m.theme == "auto" ? nil : (p.dark ? .dark : .light))
             .tint(p.accent)
-            .task { _ = Bible.text(m.version) }   // warm up the current version
+            .task(priority: .utility) {       // ready before they are asked for: the KJV and the Strong's dictionary
+                try? await Task.sleep(for: .seconds(1.5))
+                await Task.detached(priority: .utility) { _ = Bible.text("kjv"); _ = Bible.lexicon.count; _ = Bible.defs.count }.value
+            }
             .task { while !Task.isCancelled { try? await Task.sleep(for: .seconds(60)); await m.syncNow(); await m.cloudSync() } }   // other devices' changes
     }
 }
@@ -56,7 +65,7 @@ struct NavBar: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
     @Namespace private var ns
-    static let room: CGFloat = 72      // space to leave under a page so the bar doesn't cover its end
+    static let room: CGFloat = Mac.on ? 12 : 72      // space to leave under a page so the bar doesn't cover its end
     var body: some View {
         HStack(spacing: 0) {
             ForEach(AppTab.allCases, id: \.self) { t in

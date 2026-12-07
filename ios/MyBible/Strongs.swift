@@ -34,6 +34,7 @@ struct StrongsView: View {
     @Environment(\.dismiss) private var dismiss
     let word: String; let id: String       // id can be several, with spaces between
     var highlight: (() -> Void)? = nil
+    var close: (() -> Void)? = nil         // when it is the Mac's side panel
     let open: (Int, Int, Int?) -> Void
     @State private var path: [StrongsStop] = []
     var body: some View {
@@ -69,7 +70,7 @@ struct StrongsView: View {
             return .handled
         })
     }
-    private var done: some ToolbarContent { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+    private var done: some ToolbarContent { ToolbarItem(placement: .confirmationAction) { Button("Done") { if let close { close() } else { dismiss() } } } }
     private func page<C: View>(@ViewBuilder _ c: () -> C) -> some View {
         ScrollView { VStack(alignment: .leading, spacing: 18, content: c).frame(maxWidth: .infinity, alignment: .leading).padding(22) }.background(GlassBack())
     }

@@ -10,16 +10,18 @@ import WebKit
 
 struct Book: Identifiable, Hashable {
     let id: String; let rel: String; let title: String; let author: String; let kind: String; let file: String; let dir: Bool; let added: Double
-    /// The key the Mac app and phone site use for this book's reading place and cover.
-    var key: String { BookFiles.jsHash(BookFiles.normT(file) + "|" + (kind == "pdf" ? "pdf" : "book")) }
+    let key: String       // what the Mac app and phone site call this book's reading place and cover
     var hue: Double { Double((Int(BookFiles.jsHash(title + author).suffix(4), radix: 36) ?? 0) % 360) / 360 }
-    var dict: [String: Any] { ["id": id, "r": rel, "t": title, "a": author, "k": kind, "f": file, "d": dir, "ad": added] }
-    init(id: String, rel: String, title: String, author: String, kind: String, file: String, dir: Bool, added: Double) {
+    /// "EPUB" or "PDF", with a number when there are two of the same.
+    func label(_ all: [Book]) -> String { let same = all.filter { $0.kind == kind }; return kind.uppercased() + (same.count > 1 ? " \((same.firstIndex(of: self) ?? 0) + 1)" : "") }
+    var dict: [String: Any] { ["id": id, "r": rel, "t": title, "a": author, "k": kind, "f": file, "d": dir, "ad": added, "ky": key] }
+    init(id: String, rel: String, title: String, author: String, kind: String, file: String, dir: Bool, added: Double, key: String? = nil) {
+        self.key = key ?? BookFiles.jsHash(BookFiles.normT(file) + "|" + (kind == "pdf" ? "pdf" : "book"))
         self.id = id; self.rel = rel; self.title = title; self.author = author; self.kind = kind; self.file = file; self.dir = dir; self.added = added
     }
     init?(_ d: [String: Any]) {
         guard let id = d["id"] as? String, let r = d["r"] as? String else { return nil }
-        self.init(id: id, rel: r, title: d["t"] as? String ?? "", author: d["a"] as? String ?? "", kind: d["k"] as? String ?? "epub", file: d["f"] as? String ?? "", dir: d["d"] as? Bool ?? false, added: d["ad"] as? Double ?? 0)
+        self.init(id: id, rel: r, title: d["t"] as? String ?? "", author: d["a"] as? String ?? "", kind: d["k"] as? String ?? "epub", file: d["f"] as? String ?? "", dir: d["d"] as? Bool ?? false, added: d["ad"] as? Double ?? 0, key: d["ky"] as? String)
     }
 }
 
@@ -30,9 +32,46 @@ final class Shelf {
     private(set) var byTitle: [Book] = []
     private(set) var byAuthor: [(name: String, books: [Book])] = []
     private(set) var newest: [Book] = []
+    private(set) var byKey: [String: Book] = [:]
+    /// Every copy of a book (EPUB, PDF, a second file) by any copy's id. The lists show one of them: an EPUB if there is one.
+    private(set) var sets: [String: [Book]] = [:]
+    func copies(_ b: Book) -> [Book] { sets[b.id] ?? [b] }
+    func front(_ b: Book) -> Book { sets[b.id]?.first ?? b }
+    /// The copy you read last, or the first one.
+    func last(_ b: Book, _ m: AppModel) -> Book { copies(b).filter { m.rpos[$0.key] != nil }.max { ShepDoc.num(m.rpos[$0.key]?["t"]) < ShepDoc.num(m.rpos[$1.key]?["t"]) } ?? front(b) }
+    /// Copies of one book: the same author and title, or the same title where only one has a subtitle.
+    static func together(_ books: [Book]) -> [[Book]] {
+        func plain(_ s: String) -> String {
+            let w = s.lowercased().replacingOccurrences(of: "&", with: " and ").replacingOccurrences(of: "’", with: "").replacingOccurrences(of: "'", with: "")
+            var l = w.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+            if let y = l.last, w.hasSuffix("(\(y))"), y.count == 4, Int(y) != nil { l.removeLast() }      // "(2006)"
+            if l.count > 1, ["the", "a", "an"].contains(l[0]) { l.removeFirst() }
+            return l.joined(separator: " ")
+        }
+        /// Folders that mean a different book under the same name: another language, a short edition, old and new papers.
+        func apart(_ rel: String) -> String {
+            rel.lowercased().split(separator: "/").dropLast().filter { f in ["french", "spanish", "chinese", "portuguese", "german", "italian", "dutch", "russian", "arabic", "swahili", "twi", "korean", "old", "new"].contains(String(f)) || f.contains(" mini") }.joined(separator: "/")
+        }
+        var out: [[Book]] = []
+        var groups: [String: [(sub: String, book: Book)]] = [:]
+        for b in books {
+            let cut = b.title.range(of: ": "), main = plain(cut.map { String(b.title[..<$0.lowerBound]) } ?? b.title)
+            if main.isEmpty { out.append([b]); continue }
+            groups[b.author + "|" + main + "|" + apart(b.rel), default: []].append((cut.map { plain(String(b.title[$0.upperBound...])) } ?? "", b))
+        }
+        for g in groups.values {
+            let subs = Set(g.map(\.sub)).subtracting([""])
+            if subs.count < 2 { out.append(g.map(\.book)) } else { out += Dictionary(grouping: g, by: \.sub).values.map { $0.map(\.book) } }
+        }
+        return out.map { $0.sorted { $0.kind != $1.kind ? $0.kind == "epub" : $0.title.count != $1.title.count ? $0.title.count > $1.title.count : $0.rel < $1.rel } }
+    }
     private func order() {
+        byKey = Dictionary(books.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        let all = Self.together(books)
+        sets = [:]; for g in all where g.count > 1 { for b in g { sets[b.id] = g } }
+        let heads = Set(all.map { $0[0].id }), books = books.filter { heads.contains($0.id) }
         byTitle = books.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-        newest = books.sorted { $0.added > $1.added }
+        newest = books.map { b in (b, copies(b).map(\.added).max() ?? 0) }.sorted { $0.1 > $1.1 }.map(\.0)
         byAuthor = Dictionary(grouping: books, by: \.author).map { (name: $0.key, books: $0.value) }
             .sorted { $0.name.isEmpty != $1.name.isEmpty ? $1.name.isEmpty : $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
@@ -102,8 +141,7 @@ final class Shelf {
         }.value
         scanning = false
         if stale { stale = false; return await scan() }        // a book was renamed while looking: look again
-        if !found.isEmpty || books.isEmpty { books = found }
-        keepList()
+        if !found.isEmpty, found != books { books = found; keepList() }       // nothing new: leave the lists as they are
     }
     @ObservationIgnored var stale = false
     func keepList() { if let d = try? JSONSerialization.data(withJSONObject: books.map(\.dict)) { try? d.write(to: caches.appendingPathComponent("books.json")) } }
@@ -133,7 +171,15 @@ final class Shelf {
     // MARK: covers
     @ObservationIgnored private let mem = NSCache<NSString, UIImage>()
     func cachedCover(_ b: Book) -> UIImage? { mem.object(forKey: b.id as NSString) }
+    /// The book's cover, or the one its other copy has.
     func cover(_ b: Book, model: AppModel) async -> UIImage? {
+        for c in [b] + copies(b).filter({ $0 != b }) {
+            if Task.isCancelled { return nil }
+            if let i = await ownCover(c, model: model) { if c != b { mem.setObject(i, forKey: b.id as NSString) }; return i }
+        }
+        return nil
+    }
+    private func ownCover(_ b: Book, model: AppModel) async -> UIImage? {
         if let i = mem.object(forKey: b.id as NSString) { return i }
         let f = caches.appendingPathComponent("covers/\(b.id).jpg")
         if let d = try? Data(contentsOf: f) { if d.isEmpty { return nil }; return keep(b, d) }
@@ -159,7 +205,8 @@ final class Shelf {
         if let d = Self.coverData(b, src) { try? d.write(to: f); _ = keep(b, d) }
     }
     private func keep(_ b: Book, _ d: Data) -> UIImage? {
-        guard let i = UIImage(data: d) else { return nil }
+        guard let raw = UIImage(data: d) else { return nil }
+        let i = raw.preparingForDisplay() ?? raw       // unpacked here, not while scrolling
         mem.setObject(i, forKey: b.id as NSString); return i
     }
     static func coverData(_ b: Book, _ src: any BookSource) -> Data? {
@@ -177,6 +224,8 @@ struct PDFSource: BookSource { let d: Data; init(data: Data) { d = data }; func 
 struct LibraryView: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
+    @Environment(\.horizontalSizeClass) private var across
+    @Environment(\.verticalSizeClass) private var down
     @State private var shelf = Shelf.shared
     @State private var q = ""
     @AppStorage("libTab") private var tab = "reading"
@@ -186,6 +235,7 @@ struct LibraryView: View {
     @State private var reading: Book? = nil
     @State private var renaming: Renaming? = nil
     @State private var page: Book? = nil
+    @State private var author: String? = nil
 
     var body: some View {
         NavigationStack {
@@ -193,6 +243,7 @@ struct LibraryView: View {
                 if !shelf.hasFolder { empty }
                 else if !q.isEmpty { ScrollView { grid(matches) } }
                 else {
+                    if Mac.on { switch tab { case "books": booksPage; case "authors": authorsWide; default: readingPage } } else {
                     VStack(spacing: 0) {
                         HStack(spacing: 10) {
                             Picker("", selection: $tab.animation(.snappy)) {
@@ -201,9 +252,7 @@ struct LibraryView: View {
                                 Image(systemName: "person.2").accessibilityLabel("Authors").tag("authors")
                             }.pickerStyle(.segmented)
                             if tab == "books" {
-                                Menu { Picker("Sort by", selection: $sort) { Label("Title", systemImage: "textformat").tag("title"); Label("Author", systemImage: "person").tag("author"); Label("Recently added", systemImage: "clock").tag("recent") } }
-                                    label: { Label(sort == "author" ? "Author" : sort == "recent" ? "Recent" : "Title", systemImage: "arrow.up.arrow.down").font(.system(size: 13.5, weight: .semibold)).fixedSize() }
-                                    .accessibilityLabel("Sort books").transition(.move(edge: .trailing).combined(with: .opacity))
+                                sortMenu.transition(.move(edge: .trailing).combined(with: .opacity))
                             }
                         }.padding(.horizontal, 16).padding(.vertical, 8)
                         // swipe left and right between the three
@@ -213,18 +262,20 @@ struct LibraryView: View {
                         .tabViewStyle(.page(indexDisplayMode: .never)).ignoresSafeArea(edges: .bottom)
                     }
                     .onAppear { if !["reading", "books", "authors"].contains(tab) { tab = "reading" } }
+                    }
                 }
             }
             .background(GlassBack())
-            .searchable(text: $q, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Title or author")
+            .searchable(text: $q, placement: Mac.on ? .automatic : .navigationBarDrawer(displayMode: .automatic), prompt: "Title or author")
             .navigationTitle("Library").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 0) {
                         Text(!shelf.hasFolder || !q.isEmpty ? "Library" : tab == "books" ? "Books" : tab == "authors" ? "Authors" : "Reading").font(.system(size: 16, weight: .semibold)).foregroundStyle(p.ink)
-                        if shelf.hasFolder { Text(shelf.scanning ? "Looking for new books…" : "\(shelf.books.count.formatted()) books").font(.system(size: 11)).foregroundStyle(p.muted) }
+                        if shelf.hasFolder { Text(shelf.scanning ? "Looking for new books…" : "\(shelf.byTitle.count.formatted()) books").font(.system(size: 11)).foregroundStyle(p.muted) }
                     }
                 }
+                if Mac.on && tab == "books" && shelf.hasFolder { ToolbarItem(placement: .primaryAction) { sortMenu } }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         if shelf.hasFolder { Picker("View", selection: $list) { Label("Grid", systemImage: "square.grid.2x2").tag(false); Label("List", systemImage: "list.bullet").tag(true) }.pickerStyle(.inline) }
@@ -235,8 +286,9 @@ struct LibraryView: View {
             }
             .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { r in if case .success(let u) = r { shelf.setFolder(u) } }
             .task { if shelf.hasFolder { await shelf.scan() } }
-            .onAppear { if let q = UserDefaults.standard.string(forKey: "openBook"), page == nil { page = shelf.books.first { $0.title.hasPrefix(q) } } }      // a launch argument only, like openTab
+            .onAppear { if let q = UserDefaults.standard.string(forKey: "openBook"), page == nil { page = shelf.byTitle.first { $0.title.hasPrefix(q) } } }      // a launch argument only, like openTab
             .navigationDestination(item: $page) { b in BookPage(book: b) { reading = $0 } }
+            .onChange(of: m.libHome) { page = nil; q = "" }
             .modifier(GettingBook())
             .sheet(item: $renaming) { r in RenameSheet(what: r).carry(m, p) }
             .fullScreenCover(item: $reading) { b in BookReader(book: b).carry(m, p) }
@@ -255,11 +307,10 @@ struct LibraryView: View {
     }
     private var matches: [Book] {
         let words = q.lowercased().split(separator: " ").map(String.init)
-        return shelf.books.filter { b in let h = (b.title + " " + b.author).lowercased(); return words.allSatisfy { h.contains($0) } }
+        return shelf.byTitle.filter { b in let h = (b.title + " " + b.author).lowercased(); return words.allSatisfy { h.contains($0) } }
     }
     private var recent: [Book] {
-        let byKey = Dictionary(shelf.books.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
-        return m.rpos.sorted { ($0.value["t"] as? Double ?? 0) > ($1.value["t"] as? Double ?? 0) }.compactMap { byKey[$0.key] }
+        m.rpos.filter { shelf.byKey[$0.key] != nil }.sorted { ($0.value["t"] as? Double ?? 0) > ($1.value["t"] as? Double ?? 0) }.compactMap { shelf.byKey[$0.key].map(shelf.front) }.reduce(into: (seen: Set<String>(), out: [Book]())) { r, b in if r.seen.insert(b.id).inserted { r.out.append(b) } }.out
     }
     @ViewBuilder private var readingPage: some View {
         let r = recent
@@ -269,13 +320,37 @@ struct LibraryView: View {
     private var booksPage: some View {
         ScrollView {
             if sort == "author" {
-                LazyVGrid(columns: list ? [GridItem(.flexible())] : Self.columns, spacing: list ? 0 : 18) {
+                LazyVGrid(columns: columns, spacing: list ? 0 : 32) {
                     ForEach(shelf.byAuthor, id: \.name) { g in
                         Section { ForEach(g.books) { tile($0) } } header: { Text(g.name.isEmpty ? "Other books" : g.name).font(.system(size: 17, weight: .bold)).foregroundStyle(p.ink).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8) }
                     }
-                }.padding(16).padding(.bottom, NavBar.room + 20)
+                }.padding(.horizontal, edge).padding(.vertical, 18).padding(.bottom, NavBar.room + 20)
             } else { grid(sort == "recent" ? shelf.newest : shelf.byTitle) }
         }.id(sort)       // a new order starts from the top
+    }
+    private var sortMenu: some View {
+        Menu { Picker("Sort by", selection: $sort) { Label("Title", systemImage: "textformat").tag("title"); Label("Author", systemImage: "person").tag("author"); Label("Recently added", systemImage: "clock").tag("recent") } }
+            label: { Label(sort == "author" ? "Author" : sort == "recent" ? "Recent" : "Title", systemImage: "arrow.up.arrow.down").font(.system(size: 13.5, weight: .semibold)).fixedSize() }
+            .accessibilityLabel("Sort books")
+    }
+    /// The Mac has room for the authors and the books of the one you pick.
+    private var authorsWide: some View {
+        let on = author ?? shelf.byAuthor.first?.name ?? ""
+        return HStack(spacing: 0) {
+            ScrollView {
+                LazyVStack(spacing: 1) {
+                    ForEach(shelf.byAuthor, id: \.name) { g in
+                        Button { author = g.name } label: {
+                            HStack { Text(g.name.isEmpty ? "Other books" : g.name).lineLimit(1); Spacer(); Text("\(g.books.count)").monospacedDigit().foregroundStyle(g.name == on ? .white.opacity(0.8) : p.faint) }
+                                .font(.system(size: 16)).foregroundStyle(g.name == on ? .white : p.ink).padding(.horizontal, 12).frame(height: 38)
+                                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(g.name == on ? p.accent : .clear)).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        .contextMenu { if let b = g.books.first, !b.author.isEmpty { Button { renaming = .author(b) } label: { Label("Rename author", systemImage: "pencil") } } }
+                    }
+                }.padding(12)
+            }.frame(width: 320).overlay(alignment: .trailing) { Rectangle().fill(p.line).frame(width: 1) }
+            ScrollView { grid(shelf.byAuthor.first { $0.name == on }?.books ?? []) }.id(on)
+        }
     }
     private var authors: some View {
         List(shelf.byAuthor, id: \.name) { g in
@@ -287,24 +362,21 @@ struct LibraryView: View {
         }
         .scrollContentBackground(.hidden).listStyle(.plain).navRoom()
     }
-    private static let columns = [GridItem(.adaptive(minimum: 104, maximum: 150), spacing: 14, alignment: .top)]
+    // spacing like Apple Books: two across on a phone, more on a bigger screen, with plenty of room around each book
+    private var two: Bool { across == .compact && down == .regular }
+    private var gap: CGFloat { two ? 26 : 34 }
+    private var edge: CGFloat { list ? 16 : two ? 26 : 36 }
+    private var columns: [GridItem] { list ? [GridItem(.flexible())] : two ? Array(repeating: GridItem(.flexible(), spacing: gap, alignment: .top), count: 2) : [GridItem(.adaptive(minimum: 138, maximum: 190), spacing: gap, alignment: .top)] }
     private func grid(_ books: [Book]) -> some View {
-        LazyVGrid(columns: list ? [GridItem(.flexible())] : Self.columns, spacing: list ? 0 : 18) { ForEach(books) { tile($0) } }.padding(16).padding(.bottom, NavBar.room + 20)
-    }
-    /// On the Mac a book opens its page first; on the iPhone and iPad it opens straight away.
-    private func look(_ b: Book) {
-        #if targetEnvironment(macCatalyst)
-        page = b
-        #else
-        reading = b
-        #endif
+        LazyVGrid(columns: columns, spacing: list ? 0 : 32) { ForEach(books) { tile($0) } }.padding(.horizontal, edge).padding(.vertical, 18).padding(.bottom, NavBar.room + 20)
     }
     private func tile(_ b: Book) -> some View {
-        Button { look(b) } label: { if list { BookRow(book: b) } else { BookTile(book: b) } }.buttonStyle(.plain)
+        Button { page = b } label: { if list { BookRow(book: b) } else { BookTile(book: b) } }.buttonStyle(.plain)
             .contextMenu {
-                Button { reading = b } label: { Label("Read", systemImage: "book") }
-                Button { BookShare.shared.share(b) } label: { Label("Share book", systemImage: "square.and.arrow.up") }
-                Button { renaming = .book(b) } label: { Label("Rename book or author", systemImage: "pencil") }
+                let l = shelf.copies(b)
+                ForEach(l) { c in Button { reading = c } label: { Label(l.count > 1 ? "Read \(c.label(l))" : "Read", systemImage: "book") } }
+                ForEach(l) { c in Button { BookShare.shared.share(c) } label: { Label(l.count > 1 ? "Share \(c.label(l))" : "Share book", systemImage: "square.and.arrow.up") } }
+                ForEach(l) { c in Button { renaming = .book(c) } label: { Label(l.count > 1 ? "Rename \(c.label(l))" : "Rename book or author", systemImage: "pencil") } }
             }
     }
 }
@@ -313,7 +385,7 @@ struct LibraryView: View {
 struct AuthorPage<G: View>: View {
     let name: String; @ViewBuilder let grid: ([Book]) -> G
     var body: some View {
-        ScrollView { grid(Shelf.shared.books.filter { $0.author == name }) }.background(GlassBack()).navigationTitle(name.isEmpty ? "Other books" : name).navigationBarTitleDisplayMode(.inline)
+        ScrollView { grid(Shelf.shared.byAuthor.first { $0.name == name }?.books ?? []) }.background(GlassBack()).navigationTitle(name.isEmpty ? "Other books" : name).navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -321,10 +393,11 @@ struct AuthorPage<G: View>: View {
 struct BookCover: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
-    let book: Book; let words: Bool; var corner: CGFloat = 6
-    @State private var img: UIImage? = nil
+    let book: Book; let words: Bool; var corner: CGFloat = 6; var whole = false      // whole: the cover's own shape, never cropped
+    @State private var got: (id: String, img: UIImage)? = nil
     var body: some View {
-        let pct = words ? m.rpos[book.key]?["pct"] as? Double : nil
+        let img = got?.id == book.id ? got?.img : Shelf.shared.cachedCover(book)
+        let pct = words ? m.rpos[Shelf.shared.last(book, m).key]?["pct"] as? Double : nil
         ZStack {
             if let img { Color.clear.overlay { Image(uiImage: img).resizable().scaledToFill() } }       // an odd-shaped cover is cropped, not wider
             else {
@@ -335,7 +408,7 @@ struct BookCover: View {
                 }.foregroundStyle(.white).padding(8) }
             }
         }
-        .aspectRatio(2 / 3, contentMode: .fit).frame(maxWidth: .infinity)
+        .aspectRatio(whole ? img.map { $0.size.width / max(1, $0.size.height) } ?? 2 / 3 : 2 / 3, contentMode: .fit).frame(maxWidth: whole ? nil : .infinity)
         .clipShape(RoundedRectangle(cornerRadius: corner))
         .overlay(alignment: .bottom) {
             if let pct, pct > 0 {
@@ -343,7 +416,7 @@ struct BookCover: View {
             }
         }
         .overlay(alignment: .topTrailing) { if words && book.kind == "pdf" { Text("PDF").font(.system(size: 9, weight: .bold)).padding(.horizontal, 5).padding(.vertical, 2).background(Capsule().fill(.black.opacity(0.55))).foregroundStyle(.white).padding(5) } }
-        .task(id: book.id) { img = Shelf.shared.cachedCover(book); if img == nil { img = await Shelf.shared.cover(book, model: m) } }
+        .task(id: book.id) { let b = book; if Shelf.shared.cachedCover(b) == nil, let i = await Shelf.shared.cover(b, model: m), !Task.isCancelled { got = (b.id, i) } }
     }
 }
 
@@ -353,7 +426,7 @@ struct BookRow: View {
     @Environment(\.palette) private var p
     let book: Book
     var body: some View {
-        let pct = m.rpos[book.key]?["pct"] as? Double
+        let pct = m.rpos[Shelf.shared.last(book, m).key]?["pct"] as? Double
         HStack(spacing: 12) {
             BookCover(book: book, words: false).frame(width: 38, height: 57)
             VStack(alignment: .leading, spacing: 3) {
@@ -362,7 +435,7 @@ struct BookRow: View {
             }
             Spacer(minLength: 8)
             if book.kind == "pdf" { Text("PDF").font(.system(size: 10, weight: .bold)).foregroundStyle(p.muted) }
-            if let pct { Text(pct > 0.995 ? "Finished" : "\(Int(pct * 100))%").font(.system(size: 13).monospacedDigit()).foregroundStyle(p.muted) }
+            if let pct, pct >= 0.01 { Text(pct > 0.995 ? "Finished" : "\(Int(pct * 100))%").font(.system(size: 13).monospacedDigit()).foregroundStyle(p.muted) }
         }
         .padding(.vertical, 8).contentShape(Rectangle())
         .overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 0.5).padding(.leading, 50) }
@@ -374,12 +447,12 @@ struct BookTile: View {
     @Environment(\.palette) private var p
     let book: Book
     var body: some View {
-        let pct = m.rpos[book.key]?["pct"] as? Double
-        VStack(alignment: .leading, spacing: 5) {
-            TiltedBook(book: book)
-            Text(book.title).font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.ink).lineLimit(2)
-            Text([book.author, pct.map { $0 > 0.995 ? "Finished" : "\(Int($0 * 100))%" } ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.system(size: 11)).foregroundStyle(p.muted).lineLimit(1)
+        let pct = m.rpos[Shelf.shared.last(book, m).key]?["pct"] as? Double
+        VStack(alignment: .leading, spacing: 3) {
+            StandingBook(book: book).padding(.bottom, 9)
+            Text(book.title).font(.system(size: 13.5, weight: .medium)).foregroundStyle(p.ink).lineLimit(2).multilineTextAlignment(.leading)
+            Text([book.author, pct.map { $0 > 0.995 ? "Finished" : $0 < 0.01 ? "" : "\(Int($0 * 100))%" } ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                .font(.system(size: 12)).foregroundStyle(p.muted).lineLimit(1)
         }
     }
 }
@@ -403,15 +476,17 @@ struct BookReader: View {
     @AppStorage("bookSize") private var size = 19.0
     @AppStorage("bookFont") private var font = "newyork"
     @State private var jump: Int? = nil     // chapter or page to go to
+    @State private var pager = Pager()
+    @AppStorage("readWidth") private var readWidth = Mac.readWidth
 
     var body: some View {
         ZStack {
             p.bg.ignoresSafeArea()
             if let e = epub {
-                EpubView(epub: e, index: $index, frac: $frac, css: css, start: startFrac, anchor: at.flatMap { $0.contains("#") ? $0.components(separatedBy: "#").last : nil }, onTap: { withAnimation { chrome.toggle() } }, onMove: save)
+                EpubView(pager: pager, epub: e, index: $index, frac: $frac, css: css, start: startFrac, anchor: at.flatMap { $0.contains("#") ? $0.components(separatedBy: "#").last : nil }, onTap: { withAnimation { chrome.toggle() } }, onMove: save)
                     .ignoresSafeArea(edges: .bottom)
             } else if let s = src as? PDFSource {
-                PDFReaderView(data: s.d, page: $index, count: $count, jump: $jump, dark: p.dark, onMove: save, onTap: { withAnimation { chrome.toggle() } })
+                PDFReaderView(pager: pager, data: s.d, page: $index, count: $count, jump: $jump, dark: p.dark, onMove: save, onTap: { withAnimation { chrome.toggle() } })
                     .ignoresSafeArea(edges: .bottom)
             } else if failed {
                 VStack(spacing: 10) {
@@ -423,7 +498,7 @@ struct BookReader: View {
                 VStack(spacing: 12) {
                     ProgressView()
                     Text("Opening “\(book.title)”…").font(.system(size: 14)).foregroundStyle(p.muted)
-                    Text("If it isn’t on this phone yet, it downloads from iCloud first.").font(.system(size: 12)).foregroundStyle(p.faint)
+                    Text("If it isn’t on this device yet, it downloads from iCloud first.").font(.system(size: 12)).foregroundStyle(p.faint)
                 }.padding(30)
             }
         }
@@ -432,6 +507,7 @@ struct BookReader: View {
         .statusBarHidden(!chrome)
         .preferredColorScheme(p.dark ? .dark : .light)
         .task { await load() }
+        .keys(key)
         .sheet(isPresented: $showContents) { contents.carry(m, p) }
         .sheet(isPresented: $showType) { typeSheet.presentationDetents([.height(260)]).carry(m, p) }
     }
@@ -446,7 +522,7 @@ struct BookReader: View {
         if let z = s as? PDFSource {
             src = z
             let i = startFrac.0; index = i; jump = i
-        } else if let e = Epub(s) {
+        } else if let e = await Task.detached(priority: .userInitiated, operation: { Epub(s) }).value {
             let (i, f) = at.flatMap { e.spineIndex($0) }.map { ($0, 0) } ?? startFrac
             index = min(max(0, i), e.spine.count - 1); frac = f; count = e.spine.count
             epub = e; src = s
@@ -488,10 +564,23 @@ struct BookReader: View {
         .background(p.bg.opacity(0.92)).background(.ultraThinMaterial)
         .overlay(alignment: .top) { Rectangle().fill(p.line).frame(height: 0.5) }
     }
-    private func go(_ i: Int) {
+    /// Right, space and page down read on, into the next chapter at the end of this one; left goes back the same way.
+    private func key(_ k: Key) -> Bool {
+        if showContents || showType { return false }
+        let pdf = src is PDFSource
+        switch k {
+        case .esc: save(); dismiss()
+        case .right where pdf: pager.turn?(1)
+        case .left where pdf: pager.turn?(-1)
+        case .right, .space, .pageDown: if !pager.page(1), !pdf { go(index + 1) }
+        case .left, .spaceBack, .pageUp: if !pager.page(-1), !pdf, index > 0 { go(index - 1, end: true) }
+        default: _ = pager.scroll(k) }
+        return true
+    }
+    private func go(_ i: Int, end: Bool = false) {
         let n = epub?.spine.count ?? count
         guard i >= 0, i < n else { return }
-        if epub != nil { frac = 0; index = i } else { jump = i }
+        if epub != nil { frac = end ? 1 : 0; index = i } else { jump = i }
         save()
     }
     private var contents: some View {
@@ -499,7 +588,7 @@ struct BookReader: View {
             List {
                 if let e = epub {
                     if e.toc.isEmpty { ForEach(e.spine.indices, id: \.self) { i in row("Part \(i + 1)", i) } }
-                    ForEach(Array(e.toc.enumerated()), id: \.offset) { _, t in if let i = e.spineIndex(t.href) { row(t.title, i, indent: t.depth) } }
+                    ForEach(Array(e.toc.enumerated()), id: \.offset) { _, t in if let i = e.spineIndex(t.href) { row(t.title, i, indent: t.depth, spot: t.href.contains("#") ? t.href.components(separatedBy: "#").last : nil) } }
                 } else {
                     ForEach(0..<count, id: \.self) { i in row("Page \(i + 1)", i) }
                 }
@@ -509,8 +598,8 @@ struct BookReader: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showContents = false } } }
         }.tint(p.accent)
     }
-    private func row(_ t: String, _ i: Int, indent: Int = 0) -> some View {
-        Button { showContents = false; go(i) } label: {
+    private func row(_ t: String, _ i: Int, indent: Int = 0, spot: String? = nil) -> some View {
+        Button { showContents = false; if epub != nil, i == index { pager.spot?(spot ?? "") } else { pager.next = spot; go(i) } } label: {
             HStack { Text(t).foregroundStyle(p.ink).padding(.leading, CGFloat(indent) * 14); Spacer(); if i == index { Image(systemName: "bookmark.fill").foregroundStyle(p.accent).font(.system(size: 12)) } }
         }.listRowBackground(p.pane)
     }
@@ -518,6 +607,7 @@ struct BookReader: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack { Text("A").font(.system(size: 14)); Slider(value: $size, in: 14...30, step: 1); Text("A").font(.system(size: 24)) }
             Picker("Font", selection: $font) { ForEach(Fonts.all.prefix(6), id: \.id) { Text($0.name).tag($0.id) } }.pickerStyle(.menu)
+            if UIDevice.current.userInterfaceIdiom != .phone { WidthRow(width: $readWidth).foregroundStyle(p.muted) }
             Text("The colours follow the theme you read the Bible in (Aa while reading the Bible).").font(.system(size: 12)).foregroundStyle(p.muted)
         }.padding(22).foregroundStyle(p.ink).tint(p.accent).background(GlassBack())
     }
@@ -526,7 +616,7 @@ struct BookReader: View {
         let fam: String = ["newyork": "ui-serif, Georgia, serif", "georgia": "Georgia, serif", "palatino": "Palatino, serif", "iowan": "'Iowan Old Style', serif", "charter": "Charter, serif", "baskerville": "Baskerville, serif", "sf": "-apple-system, sans-serif", "avenir": "'Avenir Next', sans-serif", "hoefler": "'Hoefler Text', serif"][font] ?? "ui-serif, serif"
         return """
         html,body{background:\(hex(p.bg))!important;color:\(hex(p.ink))!important}
-        body{font-family:\(fam)!important;font-size:\(Int(size))px!important;line-height:1.6!important;margin:0 auto!important;padding:20px 22px 90px!important;max-width:680px;-webkit-text-size-adjust:100%;word-wrap:break-word;hyphens:auto;-webkit-hyphens:auto}
+        body{font-family:\(fam)!important;font-size:\(Int(size))px!important;line-height:1.6!important;margin:0 auto!important;padding:20px 22px 90px!important;max-width:\(Int(readWidth))px;-webkit-text-size-adjust:100%;word-wrap:break-word;hyphens:auto;-webkit-hyphens:auto}
         body *{color:inherit!important;background-color:transparent!important;font-family:inherit!important;max-width:100%}
         p,li,div{font-size:1em!important;line-height:inherit!important}
         h1,h2,h3{line-height:1.25!important}
@@ -540,6 +630,7 @@ struct BookReader: View {
 final class Epub {
     let src: any BookSource
     let spine: [String]
+    private var at: [String: Int] = [:], names: [String?] = []
     let toc: [(title: String, href: String, depth: Int)]
     init?(_ src: any BookSource) {
         self.src = src
@@ -569,20 +660,21 @@ final class Epub {
             }
         }
         toc = t
+        for (i, x) in spine.enumerated() where at[x] == nil { at[x] = i }
+        // each chapter's name: its own entry in the contents, else the last one before it
+        names = Array(repeating: nil, count: spine.count)
+        for x in toc { if let i = spineIndex(x.href) { names[i] = x.title } }
+        for i in names.indices.dropFirst() where names[i] == nil { names[i] = names[i - 1] }
     }
     static func clean(_ s: String) -> String {
         s.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression).replacingOccurrences(of: "&amp;", with: "&").replacingOccurrences(of: "&#160;", with: " ")
             .replacingOccurrences(of: "&nbsp;", with: " ").replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
     }
     func spineIndex(_ href: String) -> Int? {
-        let path = href.components(separatedBy: "#")[0]
-        return spine.firstIndex(of: path)
+        at[href.components(separatedBy: "#")[0]]
     }
     /// The contents title for a chapter, if it has one.
-    func title(at i: Int) -> String? {
-        guard spine.indices.contains(i) else { return nil }
-        return toc.last { spineIndex($0.href) == i }?.title ?? toc.last { (spineIndex($0.href) ?? Int.max) < i }?.title
-    }
+    func title(at i: Int) -> String? { names[safe: i] ?? nil }
     static func mime(_ path: String) -> String {
         switch (path as NSString).pathExtension.lowercased() {
         case "xhtml", "xht": return "application/xhtml+xml"
@@ -617,6 +709,7 @@ final class EpubScheme: NSObject, WKURLSchemeHandler {
 }
 
 struct EpubView: UIViewRepresentable {
+    let pager: Pager
     let epub: Epub
     @Binding var index: Int
     @Binding var frac: Double
@@ -633,19 +726,12 @@ struct EpubView: UIViewRepresentable {
         c.defaultWebpagePreferences.allowsContentJavaScript = false     // books' own scripts don't run
         let ucc = c.userContentController
         ucc.add(context.coordinator, contentWorld: .defaultClient, name: "app")
-        ucc.addUserScript(WKUserScript(source: """
-            (function(){
-              var m=document.createElement('meta'); m.name='viewport'; m.content='width=device-width,initial-scale=1,maximum-scale=1'; (document.head||document.documentElement).appendChild(m);
-              var s=document.createElement('style'); s.id='appcss'; (document.head||document.documentElement).appendChild(s);
-              window.__css=function(t){ document.getElementById('appcss').textContent=t; };
-              var tm; addEventListener('scroll',function(){ clearTimeout(tm); tm=setTimeout(function(){ var h=document.documentElement.scrollHeight-innerHeight; webkit.messageHandlers.app.postMessage({pos:h>0?scrollY/h:0}); },250); });
-              addEventListener('click',function(e){ if(e.target.closest('a')) return; webkit.messageHandlers.app.postMessage({tap:1}); });
-            })();
-            """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         let w = WKWebView(frame: .zero, configuration: c)
         w.isOpaque = false; w.backgroundColor = .clear; w.scrollView.backgroundColor = .clear
         w.navigationDelegate = context.coordinator
         w.scrollView.contentInsetAdjustmentBehavior = .never
+        pager.view = w.scrollView
+        pager.spot = { [weak w] a in w?.evaluateJavaScript("var a=\(Coord.js(a)), t=a&&(document.getElementById(a)||document.getElementsByName(a)[0]); t?t.scrollIntoView():scrollTo(0,0)", in: nil, in: .defaultClient) { _ in } }
         context.coordinator.pendingFrac = frac
         context.coordinator.anchor = anchor
         context.coordinator.load(w, index)
@@ -654,7 +740,7 @@ struct EpubView: UIViewRepresentable {
     func updateUIView(_ w: WKWebView, context: Context) {
         let co = context.coordinator
         co.parent = self
-        if co.shown != index { co.pendingFrac = frac; co.load(w, index) }
+        if co.shown != index { co.pendingFrac = frac; co.anchor = pager.next; pager.next = nil; co.load(w, index) }
         if co.css != css { co.css = css; w.evaluateJavaScript("window.__css && window.__css(\(Coord.js(css)))", in: nil, in: .defaultClient) { _ in } }
     }
 
@@ -666,8 +752,25 @@ struct EpubView: UIViewRepresentable {
         var anchor: String?
         init(_ p: EpubView) { parent = p }
         static func js(_ s: String) -> String { String(data: try! JSONSerialization.data(withJSONObject: [s]), encoding: .utf8)!.dropFirst().dropLast().description }
+        /// The app's own styles go in before the page is drawn. A page that opens part-way down is hidden until it is there.
+        func script(_ w: WKWebView, hide: Bool) {
+            let ucc = w.configuration.userContentController; ucc.removeAllUserScripts(); css = parent.css
+            ucc.addUserScript(WKUserScript(source: """
+                (function(){
+                  var r=document.documentElement, s=document.createElement('style'); s.id='appcss'; s.textContent=\(Coord.js(css)+(hide ? "+' html{visibility:hidden}'" : "")); r.appendChild(s);
+                  window.__css=function(t){ s.textContent=t; };
+                  setTimeout(function(){ s.textContent=s.textContent.replace(' html{visibility:hidden}',''); },1500);
+                  document.addEventListener('DOMContentLoaded',function(){
+                    var h=document.head||r, m=document.createElement('meta'); m.name='viewport'; m.content='width=device-width,initial-scale=1,maximum-scale=1'; h.appendChild(m); h.appendChild(s);
+                  });
+                  var tm; addEventListener('scroll',function(){ clearTimeout(tm); tm=setTimeout(function(){ var h=r.scrollHeight-innerHeight; webkit.messageHandlers.app.postMessage({pos:h>0?scrollY/h:0}); },250); });
+                  addEventListener('click',function(e){ if(e.target.closest('a')||String(getSelection())) return; webkit.messageHandlers.app.postMessage({tap:1}); });
+                })();
+                """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
+        }
         func load(_ w: WKWebView, _ i: Int) {
             shown = i
+            script(w, hide: pendingFrac > 0 || anchor != nil)
             guard let path = parent.epub.spine[safe: i] else { return }
             let enc = path.split(separator: "/").map { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }.joined(separator: "/")
             if let u = URL(string: "epub://book/" + enc) { w.load(URLRequest(url: u)) }
@@ -676,7 +779,7 @@ struct EpubView: UIViewRepresentable {
             css = parent.css
             let f = pendingFrac; pendingFrac = 0
             let a = Coord.js(anchor ?? ""); anchor = nil
-            w.evaluateJavaScript("window.__css(\(Coord.js(parent.css))); setTimeout(function(){ var a=\(a), t=a&&(document.getElementById(a)||document.getElementsByName(a)[0]); if(t){ t.scrollIntoView(); return; } var h=document.documentElement.scrollHeight-innerHeight; scrollTo(0, h*\(f)); }, 60)", in: nil, in: .defaultClient) { _ in }
+            w.evaluateJavaScript("setTimeout(function(){ var a=\(a), t=a&&(document.getElementById(a)||document.getElementsByName(a)[0]); if(t) t.scrollIntoView(); else scrollTo(0, (document.documentElement.scrollHeight-innerHeight)*\(f)); window.__css(\(Coord.js(parent.css))); }, 30)", in: nil, in: .defaultClient) { _ in }
         }
         func userContentController(_ u: WKUserContentController, didReceive msg: WKScriptMessage) {
             guard let d = msg.body as? [String: Any] else { return }
@@ -689,7 +792,7 @@ struct EpubView: UIViewRepresentable {
             if u.scheme == "epub" {
                 if a.navigationType == .linkActivated {
                     let path = String(u.path.dropFirst()).removingPercentEncoding ?? ""
-                    if let i = parent.epub.spine.firstIndex(of: path), i != shown { shown = i; parent.index = i; parent.frac = 0; parent.onMove() }
+                    if let i = parent.epub.spine.firstIndex(of: path), i != shown { shown = i; anchor = u.fragment?.removingPercentEncoding; pendingFrac = 0; parent.index = i; parent.frac = 0; parent.onMove() }
                 }
                 return decisionHandler(.allow)
             }
@@ -701,6 +804,7 @@ struct EpubView: UIViewRepresentable {
 
 // MARK: PDF
 struct PDFReaderView: UIViewRepresentable {
+    let pager: Pager
     let data: Data
     @Binding var page: Int
     @Binding var count: Int
@@ -711,10 +815,13 @@ struct PDFReaderView: UIViewRepresentable {
     func makeCoordinator() -> Coord { Coord(self) }
     func makeUIView(context: Context) -> PDFView {
         let v = PDFView()
-        v.autoScales = true; v.displayMode = .singlePageContinuous; v.displayDirection = .vertical
+        v.autoScales = true; v.displayMode = Mac.on ? .twoUpContinuous : .singlePageContinuous; v.displayDirection = .vertical
         v.backgroundColor = dark ? UIColor(white: 0.1, alpha: 1) : UIColor(white: 0.94, alpha: 1)
         v.pageShadowsEnabled = true
         v.document = PDFDocument(data: data)
+        func scroller(_ x: UIView) -> UIScrollView? { (x as? UIScrollView) ?? x.subviews.lazy.compactMap { scroller($0) }.first }
+        pager.view = scroller(v)
+        pager.turn = { [weak v] d in if d > 0 { v?.goToNextPage(nil) } else { v?.goToPreviousPage(nil) } }
         DispatchQueue.main.async { count = v.document?.pageCount ?? 1 }
         NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coord.changed(_:)), name: .PDFViewPageChanged, object: v)
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coord.tapped)); tap.numberOfTapsRequired = 1
@@ -732,6 +839,7 @@ struct PDFReaderView: UIViewRepresentable {
         init(_ p: PDFReaderView) { parent = p }
         @objc func changed(_ n: Notification) {
             guard let v = n.object as? PDFView, let pg = v.currentPage, let i = v.document?.index(for: pg) else { return }
+            if parent.jump != nil { return }       // still on the way to your place
             if parent.page != i { parent.page = i; parent.onMove() }
         }
         @objc func tapped() { parent.onTap() }

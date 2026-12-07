@@ -1,5 +1,5 @@
-// The Shepherding tab's screens: the dashboard (who to reach out to, visit, pray for, and who has been missing), the people,
-// the church register, and each person's own page. What is kept, and what counts as due, is in Shepherd.swift.
+// Shepherding's smaller pieces: each person's own page, and the forms. The tab's own screens are in ShepherdHome.swift;
+// what is kept, and what counts as due, is in Shepherd.swift.
 
 import SwiftUI
 import PhotosUI
@@ -9,220 +9,6 @@ import UserNotifications
 /// Pages that open over the tabs need the app's data and colours handed to them.
 extension View { func carry(_ m: AppModel, _ p: Palette) -> some View { environment(m).environment(\.palette, p).preferredColorScheme(p.dark ? .dark : .light) } }
 extension String { func ifEmpty(_ s: String) -> String { isEmpty ? s : self } }
-
-struct ShepherdView: View {
-    @Environment(AppModel.self) private var m
-    @Environment(\.palette) private var p
-    @State private var part = "dash"
-    @State private var filter = "all"
-    @State private var q = ""
-    @State private var path: [String] = []
-    @State private var adding: Person? = nil
-    @State private var logging: LogItem? = nil
-    @State private var praying = false
-    @State private var reminders = false
-    @State private var open: Set<String> = []       // dashboard lists shown in full
-    @State private var day = ShepherdView.lastSunday()
-
-    static func lastSunday() -> Date {
-        let c = Flock.cal, t = c.startOfDay(for: Date())
-        return c.date(byAdding: .day, value: -(c.component(.weekday, from: t) - 1), to: t) ?? t
-    }
-
-    var body: some View {
-        let f = m.flock
-        NavigationStack(path: $path) {
-            VStack(spacing: 0) {
-                Picker("", selection: $part) { Text("Dashboard").tag("dash"); Text("People").tag("people"); Text("Church").tag("church") }
-                    .pickerStyle(.segmented).padding(.horizontal, 16).padding(.vertical, 8)
-                switch part {
-                case "people": people(f)
-                case "church": church(f)
-                default: dashboard(f)
-                }
-            }
-            .background(GlassBack())
-            .navigationTitle("Shepherding").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button { reminders = true } label: { Image(systemName: "bell") }.accessibilityLabel("Reminders") }
-                ToolbarItem(placement: .primaryAction) { Button { adding = Person() } label: { Image(systemName: "plus") }.accessibilityLabel("Add someone") }
-            }
-            .navigationDestination(for: String.self) { id in PersonView(id: id) }
-            .sheet(item: $adding) { x in PersonForm(x: x, isNew: true).carry(m, p) }
-            .sheet(item: $logging) { l in LogForm(l: l).carry(m, p) }
-            .sheet(isPresented: $reminders) { ReminderSheet().presentationDetents([.medium]).carry(m, p) }
-            .fullScreenCover(isPresented: $praying) { PrayerTime(list: m.flock.toPray).carry(m, p) }
-        }
-        .tint(p.accent)
-    }
-
-    // MARK: dashboard
-    private func dashboard(_ f: Flock) -> some View {
-        let reach = f.toReach, visit = f.toVisit, pray = f.toPray, missing = f.missing
-        return ScrollViewReader { proxy in
-            List {
-                Section {
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible())], spacing: 10) {
-                        tile("Reach out", reach.count, "phone") { jump(proxy, "reach") }
-                        tile("Visit", visit.count, "house") { jump(proxy, "visit") }
-                        tile("Pray for", pray.count, "heart") { jump(proxy, "pray") }
-                        tile("Missing church", missing.count, "building.columns") { jump(proxy, "missing") }
-                    }
-                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
-                if f.here.isEmpty { Section { welcome }.listRowBackground(p.pane) }
-                list("reach", "Reach out", reach, "You’re in touch with everyone.", f) { x in
-                    f.contacted(x.id).map { "Last in touch " + Date(ms: $0).ago } ?? "Not contacted yet"
-                } button: { x in small("Log") { logging = LogItem(pid: x.id, kind: "called") } }
-                list("visit", "Visit or meet up", visit, "No visits due.", f) { x in
-                    x.visitOn > 0 ? "Planned for " + Date(ms: x.visitOn).when : f.visited(x.id).map { "Last met " + Date(ms: $0).ago } ?? "Not visited yet"
-                } button: { x in small("Log") { logging = LogItem(pid: x.id, kind: "visited") } }
-                list("pray", "Prayer due", pray, "You’ve prayed for everyone who’s due.", f, top: pray.isEmpty ? nil : AnyView(
-                    Button { praying = true } label: { Text("Start praying").frame(maxWidth: .infinity) }.buttonStyle(PillStyle(p: p, primary: true)).listRowSeparator(.hidden))) { x in
-                    f.prayed(x.id).map { "Last prayed " + Date(ms: $0).ago } ?? "Not prayed for yet"
-                } button: { x in prayButton(f, x) }
-                list("missing", "Missing church", missing, "Nobody has missed two weeks in a row.", f) { x in
-                    "Missed \(f.church(x).missed) weeks"
-                } button: { x in small("Log") { logging = LogItem(pid: x.id, kind: "called") } }
-                let soon = coming(f)
-                if !soon.isEmpty {
-                    Section("Coming up") {
-                        ForEach(soon, id: \.key) { s in
-                            Button { path.append(s.x.id) } label: { HStack(spacing: 12) { Avatar(x: s.x, size: 36); VStack(alignment: .leading, spacing: 2) { Text(s.text).font(.system(size: 15, weight: .medium)).foregroundStyle(p.ink); Text(s.when).font(.system(size: 12.5)).foregroundStyle(p.muted) }; Spacer(minLength: 0); Image(systemName: s.icon).font(.system(size: 14)).foregroundStyle(p.faint) } }
-                        }
-                    }.listRowBackground(p.pane)
-                }
-            }
-            .scrollContentBackground(.hidden).navRoom().contentMargins(.top, 6, for: .scrollContent).listSectionSpacing(14)
-        }
-    }
-    private func jump(_ proxy: ScrollViewProxy, _ id: String) { withAnimation { proxy.scrollTo("top-" + id, anchor: .top) } }
-    private func tile(_ t: String, _ n: Int, _ icon: String, _ go: @escaping () -> Void) -> some View {
-        Button(action: go) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack { Image(systemName: icon).font(.system(size: 16, weight: .semibold)).foregroundStyle(n > 0 ? p.accent : p.faint); Spacer(); Text("\(n)").font(.system(size: 26, weight: .semibold)).monospacedDigit().foregroundStyle(n > 0 ? p.ink : p.faint).contentTransition(.numericText()) }
-                Text(t).font(.system(size: 13.5, weight: .medium)).foregroundStyle(p.muted)
-            }
-            .padding(14).pane(p, RoundedRectangle(cornerRadius: 22, style: .continuous)).contentShape(Rectangle())
-        }.buttonStyle(.borderless).accessibilityLabel("\(t): \(n)")
-    }
-    @ViewBuilder private func list(_ id: String, _ title: String, _ l: [Person], _ none: String, _ f: Flock, top: AnyView? = nil, line: @escaping (Person) -> String, @ViewBuilder button: @escaping (Person) -> some View) -> some View {
-        if !f.here.isEmpty || !l.isEmpty {
-            let all = open.contains(id) || l.count <= 5
-            Section {
-                if let top { top }
-                if l.isEmpty { Label(none, systemImage: "checkmark").font(.system(size: 14)).foregroundStyle(p.muted) }
-                ForEach(all ? l : Array(l.prefix(4))) { x in row(x, line(x)) { button(x) } }
-                if !all { Button("Show all \(l.count)") { withAnimation { _ = open.insert(id) } }.font(.system(size: 14, weight: .medium)) }
-            } header: { Text(title).id("top-" + id) }.listRowBackground(p.pane)
-        }
-    }
-    private func row(_ x: Person, _ line: String, @ViewBuilder _ end: () -> some View) -> some View {
-        Button { path.append(x.id) } label: {
-            HStack(spacing: 12) {
-                Avatar(x: x)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(x.isMe ? "Me" : x.name).font(.system(size: 16, weight: .medium)).foregroundStyle(p.ink).lineLimit(1)
-                    Text(line).font(.system(size: 12.5)).foregroundStyle(p.muted).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                end()
-            }.contentShape(Rectangle())
-        }
-    }
-    private func small(_ t: String, _ go: @escaping () -> Void) -> some View {
-        Button(action: go) { Text(t).font(.system(size: 13, weight: .semibold)).padding(.horizontal, 14).frame(height: 32).background(Capsule().fill(p.accent.opacity(0.12))).foregroundStyle(p.accent) }.buttonStyle(.borderless)
-    }
-    private func prayButton(_ f: Flock, _ x: Person) -> some View {
-        let on = f.prayedToday(x.id)
-        return Button { withAnimation(.snappy) { m.togglePrayed(x.id) } } label: {
-            Image(systemName: on ? "checkmark" : "heart").font(.system(size: 14, weight: .semibold)).foregroundStyle(on ? .white : p.accent).frame(width: 36, height: 36).background(Circle().fill(on ? p.accent : p.accent.opacity(0.12)))
-        }.buttonStyle(.borderless).accessibilityLabel(on ? "Prayed for \(x.name) today" : "Mark \(x.name) as prayed for today")
-    }
-    /// Planned visits and calls, and birthdays, in the next two weeks.
-    private func coming(_ f: Flock) -> [(key: String, x: Person, text: String, when: String, icon: String)] {
-        let now = Date(), end = now.addingTimeInterval(14 * 86400), cal = Calendar.current
-        var out: [(Date, (key: String, x: Person, text: String, when: String, icon: String))] = []
-        for x in f.here {
-            if x.visitOn > 0 { let d = Date(ms: x.visitOn); if d < end, cal.startOfDay(for: d) > now { out.append((d, ("v" + x.id, x, "Visit \(x.name)", d.when, "house"))) } }
-            if x.next > 0 { let d = Date(ms: x.next); if d < end, cal.startOfDay(for: d) > now { out.append((d, ("r" + x.id, x, "Reach out to \(x.name)", d.day, "phone"))) } }
-            if let b = Birthday.next(x.birthday), b < end { out.append((b, ("b" + x.id, x, "\(x.name)’s birthday", cal.isDateInToday(b) ? "Today" : b.day, "gift"))) }
-        }
-        return out.sorted { $0.0 < $1.0 }.map(\.1)
-    }
-    private var welcome: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Add the people you care for. The dashboard then shows who to reach out to, who to visit, who to pray for and who has been missing from church.").font(.system(size: 14)).foregroundStyle(p.muted)
-            Button { adding = Person() } label: { Label("Add someone", systemImage: "person.badge.plus") }.buttonStyle(PillStyle(p: p, primary: true))
-        }.padding(.vertical, 6)
-    }
-
-    // MARK: people
-    private func people(_ f: Flock) -> some View {
-        let words = q.lowercased().split(separator: " ").map(String.init)
-        let l = (filter == "away" ? f.people.filter(\.away) : f.here.filter { filter == "all" || $0.care.contains(filter) })
-            .filter { x in let h = [x.name, x.group, x.work, x.address].joined(separator: " ").lowercased(); return words.allSatisfy { h.contains($0) } }
-        return List {
-            Section {
-                HStack(spacing: 8) { Image(systemName: "magnifyingglass").foregroundStyle(p.faint); TextField("Name, group or place", text: $q).autocorrectionDisabled(); if !q.isEmpty { Button { q = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(p.faint) }.buttonStyle(.borderless).accessibilityLabel("Clear") } }.listRowBackground(p.pane)
-            }
-            Section {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        Chip(name: "All", on: filter == "all") { filter = "all" }
-                        ForEach(Care.all, id: \.id) { c in Chip(name: c.name, on: filter == c.id) { filter = c.id } }
-                        if f.people.contains(where: \.away) { Chip(name: "Put away", on: filter == "away") { filter = "away" } }
-                    }.padding(.vertical, 1)
-                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 0, leading: 1, bottom: 0, trailing: 0)).listRowSeparator(.hidden)
-            }
-            if q.isEmpty && filter == "all" { Section { row(f.me, "My own walk") { prayButton(f, f.me) } }.listRowBackground(p.pane) }
-            Section {
-                if f.people.isEmpty { welcome } else if l.isEmpty { Text("Nobody here.").font(.system(size: 14)).foregroundStyle(p.muted) }
-                ForEach(l) { x in
-                    let c = f.church(x)
-                    row(x, [x.group, c.last == nil ? "" : c.often].filter { !$0.isEmpty }.joined(separator: " · ").ifEmpty(Care.all.filter { x.care.contains($0.id) }.map(\.name).joined(separator: " · "))) { Dots(c: c, n: 6, size: 7) }
-                }
-            } header: { if !l.isEmpty { Text(l.count == 1 ? "1 person" : "\(l.count) people") } }.listRowBackground(p.pane)
-        }
-        .scrollContentBackground(.hidden).navRoom().contentMargins(.top, 6, for: .scrollContent).listSectionSpacing(14).scrollDismissesKeyboard(.immediately)
-    }
-
-    // MARK: the church register
-    private func church(_ f: Flock) -> some View {
-        let all = f.here + [f.me], came = all.filter { f.cameOn($0.id, day) }.count
-        let weeks = Flock.weeks(12), counts = weeks.map { w in all.filter { x in (f.logs[x.id] ?? []).contains { $0.kind == "church" && Flock.week(Date(ms: $0.at)) == w } }.count }, top = max(1, counts.max() ?? 1)
-        return List {
-            Section {
-                DatePicker("Service on", selection: $day, in: ...Date(), displayedComponents: .date)
-                HStack { Text("Came").foregroundStyle(p.ink); Spacer(); Text("\(came) of \(all.count)").font(.system(size: 17, weight: .semibold)).monospacedDigit().foregroundStyle(p.accent).contentTransition(.numericText()) }
-            }.listRowBackground(p.pane)
-            Section("Tap everyone who came") {
-                ForEach(all) { x in
-                    let on = f.cameOn(x.id, day), c = f.church(x)
-                    Button { withAnimation(.snappy) { m.toggleChurch(x.id, day) } } label: {
-                        HStack(spacing: 12) {
-                            Avatar(x: x, size: 38)
-                            VStack(alignment: .leading, spacing: 2) { Text(x.isMe ? "Me" : x.name).font(.system(size: 16, weight: .medium)).foregroundStyle(p.ink).lineLimit(1); Text(c.often).font(.system(size: 12.5)).foregroundStyle(p.muted) }
-                            Spacer(minLength: 0)
-                            Image(systemName: on ? "checkmark.circle.fill" : "circle").font(.system(size: 25)).foregroundStyle(on ? p.accent : p.faint)
-                        }.contentShape(Rectangle())
-                    }.accessibilityAddTraits(on ? .isSelected : [])
-                }
-            }.listRowBackground(p.pane)
-            Section("People at church, last 12 weeks") {
-                HStack(alignment: .bottom, spacing: 5) {
-                    ForEach(weeks.indices, id: \.self) { i in
-                        VStack(spacing: 4) {
-                            Text(counts[i] > 0 ? "\(counts[i])" : " ").font(.system(size: 10.5, weight: .medium)).foregroundStyle(p.muted)
-                            RoundedRectangle(cornerRadius: 4).fill(counts[i] > 0 ? p.accent : p.ink.opacity(0.08)).frame(height: max(4, 80 * CGFloat(counts[i]) / CGFloat(top)))
-                            Text((Flock.cal.date(byAdding: .day, value: 6, to: weeks[i]) ?? weeks[i]).formatted(.dateTime.day())).font(.system(size: 10)).foregroundStyle(p.faint)
-                        }.frame(maxWidth: .infinity)
-                    }
-                }.frame(height: 120, alignment: .bottom).padding(.vertical, 6)
-            }.listRowBackground(p.pane)
-        }
-        .scrollContentBackground(.hidden).navRoom().contentMargins(.top, 6, for: .scrollContent).listSectionSpacing(14)
-    }
-}
 
 extension Date {
     var day: String { formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)) }
@@ -332,7 +118,7 @@ struct PersonView: View {
     let id: String
     @State private var editing: Person? = nil
     @State private var logging: LogItem? = nil
-    @State private var planning: Person? = nil
+    @State private var planning: Plan? = nil
     @State private var asking = ""
     @State private var answering: PrayerRequest? = nil
     @State private var how = ""
@@ -348,8 +134,8 @@ struct PersonView: View {
     private func page(_ f: Flock, _ x: Person) -> some View {
         List {
             Section { head(f, x) }.listRowBackground(Color.clear).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
+            keepingUp(f, x)
             churchSection(f, x)
-            if !x.isMe { keepingUp(f, x) }
             details(x)
             requests(f)
             walk(x)
@@ -361,7 +147,7 @@ struct PersonView: View {
         .toolbar { ToolbarItem(placement: .primaryAction) { Button("Edit") { editing = x } } }
         .sheet(item: $editing) { PersonForm(x: $0, isNew: false).carry(m, p) }
         .sheet(item: $logging) { LogForm(l: $0).carry(m, p) }
-        .sheet(item: $planning) { PlanVisit(x: $0).presentationDetents([.medium, .large]).carry(m, p) }
+        .sheet(item: $planning) { PlanDay(x: $0.x, duty: $0.duty).presentationDetents([.medium, .large]).carry(m, p) }
         .onChange(of: picked) { _, i in
             guard let i else { return }
             Task { @MainActor in if let d = try? await i.loadTransferable(type: Data.self), let u = UIImage(data: d) { m.setPhoto(id, u) }; picked = nil }
@@ -374,7 +160,7 @@ struct PersonView: View {
     }
 
     private func head(_ f: Flock, _ x: Person) -> some View {
-        let digits = x.phone.filter { $0.isNumber || $0 == "+" }, on = f.prayedToday(id), c = f.church(x), logs = f.logs[id] ?? []
+        let digits = x.digits, on = f.prayedToday(id), c = f.church(x), logs = f.logs[id] ?? []
         return VStack(spacing: 12) {
             PersonCard(x: x, line: x.isMe ? "My own walk with Christ" : ([x.group, x.work].filter { !$0.isEmpty }.joined(separator: " · ")).ifEmpty(Care.all.filter { x.care.contains($0.id) }.map(\.name).joined(separator: " · ")),
                        stats: [("building.columns", c.of > 0 ? "\(c.came)/\(c.of)" : "0", c.of > 0 ? "Came to church \(c.came) of \(c.of) weeks" : "Not at church yet"),
@@ -417,20 +203,38 @@ struct PersonView: View {
         }.listRowBackground(p.pane)
     }
     private func keepingUp(_ f: Flock, _ x: Person) -> some View {
-        Section("Keeping up") {
-            track("phone", "In touch", f.contacted(id), f.reachDue(x))
-            track("house", "Visited or met", f.visited(id), x.visitOn > 0 ? nil : f.visitDue(x))
-            track("heart", "Prayed", f.prayed(id), f.prayDue(x))
-            Button { planning = x } label: { HStack { Label(x.visitOn > 0 ? "Visit planned" : "Plan a visit", systemImage: "calendar.badge.plus"); Spacer(); if x.visitOn > 0 { Text(Date(ms: x.visitOn).when).foregroundStyle(p.muted) } } }
-        }.listRowBackground(p.pane)
+        Section(x.isMe ? "Prayer" : "Keeping up") { ForEach(x.isMe ? [.pray] : Duty.allCases) { d in track(f, x, d) } }.listRowBackground(p.pane)
     }
-    private func track(_ icon: String, _ t: String, _ last: Double?, _ due: Date?) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon).font(.system(size: 15, weight: .medium)).foregroundStyle(p.accent).frame(width: 22)
-            VStack(alignment: .leading, spacing: 2) { Text(t).font(.system(size: 15.5)).foregroundStyle(p.ink); Text(last.map { Date(ms: $0).ago.capitalizedFirst } ?? "Not yet").font(.system(size: 12.5)).foregroundStyle(p.muted) }
-            Spacer()
-            if let due { let now = due <= Date(); Text(now ? "Due now" : "Due \(due.ago)").font(.system(size: 12.5, weight: .semibold)).padding(.horizontal, 10).padding(.vertical, 5).foregroundStyle(now ? .white : p.muted).background(Capsule().fill(now ? p.accent : p.ink.opacity(0.06))) }
-        }
+    /// Follow up, visit or pray: when it was last done, when it is next due, how often, and a tick.
+    private func track(_ f: Flock, _ x: Person, _ d: Duty) -> some View {
+        let last = f.last(x, d), due = f.due(x, d), now = Calendar.current.startOfDay(for: Date()), n = f.often(x, d), done = f.today(x, d)
+        let set = d == .reach ? x.next > 0 : d == .visit && x.visitOn > 0, late = due.map { $0 < now } ?? false
+        let from = last.map { Date(ms: $0) } ?? Date(ms: x.made), full = due.map { $0 <= now ? 1 : min(1, max(0.03, Date().timeIntervalSince(from) / max(1, $0.timeIntervalSince(from)))) } ?? 0
+        let next = due.map { late ? Job(x: x, duty: d, due: $0).lateText.capitalizedFirst : $0 == now ? "Due today" : set && d == .visit ? "Planned \(Date(ms: x.visitOn).when)" : "Next \($0.day)" }
+        return HStack(spacing: 14) {
+            ZStack {
+                Circle().stroke(p.ink.opacity(0.08), lineWidth: 4)
+                Circle().trim(from: 0, to: full).stroke(late ? p.red : p.accent, style: StrokeStyle(lineWidth: 4, lineCap: .round)).rotationEffect(.degrees(-90))
+                Image(systemName: d.icon).font(.system(size: 16)).foregroundStyle(late ? p.red : p.accent)
+            }.frame(width: 46, height: 46).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(d.name).font(.system(size: 16.5, weight: .medium)).foregroundStyle(p.ink)
+                if let next { Text(next).font(.system(size: 13.5, weight: late ? .medium : .regular)).foregroundStyle(late ? p.red : p.muted) }
+                Text(last.map { "Last \(Date(ms: $0).ago)" } ?? "Not yet").font(.system(size: 13)).foregroundStyle(p.muted)
+                Menu {
+                    if !x.isMe { Button { withAnimation { m.often(id, d, nil) } } label: { let t = "Same as everyone (\(Every.name(f.me.defs[d.at]).lowercased()))"; if !x.own.contains(d.rawValue) && d.on(x) { Label(t, systemImage: "checkmark") } else { Text(t) } } }
+                    ForEach(d.choices, id: \.self) { c in Button { withAnimation { m.often(id, d, c) } } label: { if (x.isMe || x.own.contains(d.rawValue)) && n == c && d.on(x) { Label(Every.name(c), systemImage: "checkmark") } else { Text(Every.name(c)) } } }
+                    if d != .pray { Divider(); Button { planning = Plan(x: x, duty: d) } label: { Label(set ? "Change the day" : "Pick a day", systemImage: "calendar.badge.plus") } }
+                } label: {
+                    HStack(spacing: 5) { Image(systemName: "repeat").font(.system(size: 10.5, weight: .semibold)); Text(d.on(x) ? Every.name(n) : "Set how often").font(.system(size: 13, weight: .medium)); Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)) }
+                        .foregroundStyle(p.accent).padding(.horizontal, 11).padding(.vertical, 6).background(Capsule().fill(p.accent.opacity(0.11)))
+                }.buttonStyle(.borderless).padding(.top, 3).accessibilityLabel("How often to \(d.name.lowercased()): \(d.on(x) ? Every.name(n) : "not set")")
+            }
+            Spacer(minLength: 0)
+            // a visit counts as following up too, so that tick is taken back on the visit
+            Button { withAnimation(.snappy) { if let done { m.untick(done) } else { m.tick(id, d) } } } label: { Tick(on: done != nil) }
+                .buttonStyle(.borderless).disabled(d == .reach && done.map { LogKind.of($0.kind).visit } ?? false).accessibilityLabel(done != nil ? "\(d.done) today" : "Mark as \(d.done.lowercased()) today")
+        }.padding(.vertical, 5)
     }
     @ViewBuilder private func details(_ x: Person) -> some View {
         let rows: [(String, String, String?)] = [("Phone", x.phone, nil), ("Email", x.email, x.email.isEmpty ? nil : "mailto:" + x.email),
@@ -533,7 +337,7 @@ struct LogForm: View {
         NavigationStack {
             Form {
                 Section {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: me ? 3 : 4), spacing: 8) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                         ForEach(LogKind.list(me: me), id: \.id) { k in
                             let on = l.kind == k.id
                             Button { l.kind = k.id } label: {
@@ -549,7 +353,7 @@ struct LogForm: View {
                 }.listRowBackground(p.pane)
                 if !me && who != nil {
                     Section {
-                        Toggle(visit ? "Plan the next visit" : "Set a day to reach out again", isOn: $again.animation())
+                        Toggle(visit ? "Plan the next visit" : "Pick the next day to follow up", isOn: $again.animation())
                         if again { DatePicker("Day", selection: $day, in: Date()..., displayedComponents: visit ? [.date, .hourAndMinute] : .date) }
                     }.listRowBackground(p.pane)
                 }
@@ -569,29 +373,31 @@ struct LogForm: View {
     }
 }
 
-struct PlanVisit: View {
+/// Pick a day for one visit or follow-up. After it is ticked, the usual frequency takes over again.
+struct PlanDay: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
     @Environment(\.dismiss) private var dismiss
-    let x: Person
+    let x: Person, duty: Duty
     @State private var day = Date()
     var body: some View {
+        let set = duty == .visit ? x.visitOn : x.next
         NavigationStack {
             Form {
-                Section { DatePicker("When", selection: $day, in: Calendar.current.startOfDay(for: Date())...) } footer: { Text("It shows on the dashboard, and is settled when you log the visit.") }.listRowBackground(p.pane)
-                if x.visitOn > 0 { Section { Button("Take this visit off", role: .destructive) { keep(0) } }.listRowBackground(p.pane) }
+                Section { DatePicker("When", selection: $day, in: Calendar.current.startOfDay(for: Date())..., displayedComponents: duty == .visit ? [.date, .hourAndMinute] : .date) } footer: { Text("This day comes first. Once you tick it off, it goes back to how often you’ve set.") }.listRowBackground(p.pane)
+                if set > 0 { Section { Button("Take this day off", role: .destructive) { keep(0) } }.listRowBackground(p.pane) }
             }
             .scrollContentBackground(.hidden).background(GlassBack())
-            .navigationTitle("Visit \(x.first)").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("\(duty.name) \(x.first)").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }; ToolbarItem(placement: .confirmationAction) { Button("Save") { keep(day.ms) } } }
-            .onAppear { day = x.visitOn > 0 ? Date(ms: x.visitOn) : Calendar.current.date(bySettingHour: 18, minute: 0, second: 0, of: Date().addingTimeInterval(86400)) ?? Date() }
+            .onAppear { day = set > Date().ms ? Date(ms: set) : Calendar.current.date(bySettingHour: 18, minute: 0, second: 0, of: Date().addingTimeInterval(86400)) ?? Date() }
         }.tint(p.accent)
     }
-    private func keep(_ d: Double) { if var y = m.flock.person(x.id) { y.visitOn = d; m.save(y) }; dismiss() }
+    private func keep(_ d: Double) { if var y = m.flock.person(x.id) { if duty == .visit { y.visitOn = d } else { y.next = d }; m.save(y) }; dismiss() }
 }
 
 enum Every {
-    static func name(_ n: Int) -> String { switch n { case 0: "Only when I choose"; case 1: "Every day"; case 7: "Every week"; case 14: "Every 2 weeks"; case 30: "Every month"; case 60: "Every 2 months"; case 90: "Every 3 months"; default: "Every \(n) days" } }
+    static func name(_ n: Int) -> String { switch n { case 0: "When I choose"; case 1: "Every day"; case 2: "Every 2 days"; case 7: "Every week"; case 14: "Every 2 weeks"; case 30: "Every month"; case 60: "Every 2 months"; case 90: "Every 3 months"; case 180: "Every 6 months"; default: "Every \(n) days" } }
 }
 
 struct PersonForm: View {
@@ -631,11 +437,10 @@ struct PersonForm: View {
                         }
                     }.listRowBackground(p.pane)
                     Section {
-                        if x.looked { every("Reach out", $x.every, [3, 7, 14, 30, 60, 90, 0]); every("Visit or meet", $x.visit, [7, 14, 30, 60, 90, 0]) }
-                        if x.care.contains("pray") { every("Pray", $x.pray, [1, 3, 7, 14, 30, 0]) }
-                        Toggle("Reach out on a day I choose", isOn: Binding(get: { x.next > 0 }, set: { x.next = $0 ? (Calendar.current.date(byAdding: .day, value: 7, to: Date()) ?? Date()).ms : 0 }).animation())
+                        ForEach(Duty.allCases.filter { $0.on(x) }) { every($0) }
+                        Toggle("Follow up on a day I choose", isOn: Binding(get: { x.next > 0 }, set: { x.next = $0 ? (Calendar.current.date(byAdding: .day, value: 7, to: Date()) ?? Date()).ms : 0 }).animation())
                         if x.next > 0 { DatePicker("Day", selection: Binding(get: { Date(ms: x.next) }, set: { x.next = $0.ms }), displayedComponents: .date) }
-                    } header: { Text("How often") } footer: { Text("This decides when they show on the dashboard.") }.listRowBackground(p.pane)
+                    } header: { Text("How often") } footer: { Text("When you tick one off, it comes back after this long.") }.listRowBackground(p.pane)
                     Section("About them") {
                         Toggle("Birthday", isOn: Binding(get: { !x.birthday.isEmpty }, set: { x.birthday = $0 ? "2000-01-01" : "" }).animation())
                         if let d = Birthday.date(x.birthday) { DatePicker("Born", selection: Binding(get: { d }, set: { x.birthday = Birthday.make($0) }), in: ...Date(), displayedComponents: .date) }
@@ -664,7 +469,12 @@ struct PersonForm: View {
             .confirmationDialog("Delete \(x.name), with their prayer requests and history? This can’t be undone.", isPresented: $sure, titleVisibility: .visible) { Button("Delete", role: .destructive) { m.removePerson(x.id); dismiss() } }
         }.tint(p.accent)
     }
-    private func every(_ t: String, _ v: Binding<Int>, _ l: [Int]) -> some View { Picker(t, selection: v) { ForEach(l, id: \.self) { Text(Every.name($0)).tag($0) } } }
+    private func every(_ d: Duty) -> some View {
+        Picker(d.name, selection: Binding(get: { x.own.contains(d.rawValue) ? x[keyPath: d.key] : -1 }, set: { if $0 < 0 { x.own.remove(d.rawValue) } else { x[keyPath: d.key] = $0; x.own.insert(d.rawValue) } })) {
+            Text("Same as everyone (\(Every.name(m.flock.me.defs[d.at]).lowercased()))").tag(-1)
+            ForEach(d.choices, id: \.self) { Text(Every.name($0)).tag($0) }
+        }
+    }
     private func fill(_ c: CNContact) {
         func has(_ k: String) -> Bool { c.isKeyAvailable(k) }
         let name = [c.givenName, c.familyName].filter { !$0.isEmpty }.joined(separator: " ").ifEmpty(has(CNContactOrganizationNameKey) ? c.organizationName : "")
@@ -701,7 +511,8 @@ final class ContactPicker: NSObject, CNContactPickerDelegate {
     func contactPicker(_ v: CNContactPickerViewController, didSelect c: CNContact) { done?(c); done = nil }
 }
 
-struct ReminderSheet: View {
+/// How often to follow up, visit and pray, for everyone at once, and the phone's reminders.
+struct RhythmSheet: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
     @Environment(\.dismiss) private var dismiss
@@ -711,18 +522,30 @@ struct ReminderSheet: View {
     @State private var refused = false
     var body: some View {
         NavigationStack {
+            let f = m.flock, own = f.people.filter { !$0.own.isEmpty }
             Form {
+                Section {
+                    ForEach(Duty.allCases) { d in
+                        Picker(selection: Binding(get: { f.me.defs[d.at] }, set: { var x = m.flock.me; x.defs[d.at] = $0; m.save(x) })) { ForEach(d.choices, id: \.self) { Text(Every.name($0)).tag($0) } } label: { Label(d.name, systemImage: d.icon) }
+                    }
+                } header: { Text("Everyone") } footer: { Text("Tick someone off and they come back after this long. To give one person their own, tap how often on their page.") }.listRowBackground(p.pane)
+                if !own.isEmpty {
+                    Section {
+                        ForEach(own) { x in HStack(spacing: 12) { Avatar(x: x, size: 34); VStack(alignment: .leading, spacing: 2) { Text(x.name).foregroundStyle(p.ink); Text(Duty.allCases.filter { x.own.contains($0.rawValue) }.map { "\($0.name) \(Every.name(f.often(x, $0)).lowercased())" }.joined(separator: " · ")).font(.system(size: 12.5)).foregroundStyle(p.muted) }; Spacer(minLength: 0); Button("Reset") { withAnimation { var y = x; y.own = []; m.save(y) } }.font(.system(size: 14, weight: .medium)).buttonStyle(.borderless) } }
+                    } header: { Text("With their own") }.listRowBackground(p.pane)
+                }
+                Section("Myself") { Picker(selection: Binding(get: { f.me.pray }, set: { m.often("me", .pray, $0) })) { ForEach(Duty.pray.choices, id: \.self) { Text(Every.name($0)).tag($0) } } label: { Label("Pray", systemImage: "heart.fill") } }.listRowBackground(p.pane)
                 Section {
                     Toggle("Remind me to pray every day", isOn: $pray.animation())
                     if pray {
                         DatePicker("At", selection: Binding(get: { Calendar.current.date(bySettingHour: at / 60, minute: at % 60, second: 0, of: Date()) ?? Date() },
                                                             set: { let c = Calendar.current.dateComponents([.hour, .minute], from: $0); at = (c.hour ?? 6) * 60 + (c.minute ?? 0) }), displayedComponents: .hourAndMinute)
                     }
-                    Toggle("Remind me who to reach out to", isOn: $follow)
-                } footer: { Text(refused ? "Notifications are off for My Bible. Turn them on in the iPhone’s Settings › Apps › My Bible." : "Reach-out, visit and birthday reminders come at 9 in the morning on the day, with first names.") }.listRowBackground(p.pane)
+                    Toggle("Remind me who to follow up and visit", isOn: $follow)
+                } header: { Text("Reminders") } footer: { Text(refused ? "Notifications are off for My Bible. Turn them on in the iPhone’s Settings › Apps › My Bible." : "Follow-up, visit and birthday reminders come at 9 in the morning on the day, with first names.") }.listRowBackground(p.pane)
             }
             .scrollContentBackground(.hidden).background(GlassBack())
-            .navigationTitle("Reminders").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("How often").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onChange(of: pray) { _, on in changed(on) }.onChange(of: follow) { _, on in changed(on) }.onChange(of: at) { m.remind() }
         }.tint(p.accent)

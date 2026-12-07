@@ -18,7 +18,9 @@ struct Person: Identifiable, Equatable, Hashable {
     var email = "", address = "", birthday = "", work = "", family = "", group = "", met = ""   // birthday "yyyy-MM-dd" (year 0000 = not known)
     var care: Set<String> = ["pray", "follow"]   // why they're here: see Care
     var steps: Set<String> = []                  // see Walk
-    var every = 7, visit = 30, pray = 7          // reach out, visit and pray every so many days (0 = only when you set a day)
+    var every = 7, visit = 30, pray = 7          // their own follow up, visit and prayer days, used only for what is in `own` (0 = only when you choose)
+    var own: Set<String> = []                    // Duty ids with a frequency of their own; the rest go by what you set for everyone
+    var defs = [7, 30, 7]                        // on "me" only: what you set for everyone, in the order of Duty
     var next = 0.0                               // a day you set to reach out (0 = none)
     var visitOn = 0.0                            // a visit you've planned (0 = none)
     var away = false                             // put away (kept, but off the lists)
@@ -35,15 +37,20 @@ struct Person: Identifiable, Equatable, Hashable {
         phone = s("phone"); about = s("about"); email = s("email"); address = s("address"); birthday = s("birthday"); work = s("work"); family = s("family"); group = s("group"); met = s("met")
         if id != "me" { care = Set(d["care"] as? [String] ?? []); every = Int(n("every", 7)); visit = Int(n("visit", 30)); pray = Int(n("pray", 7)) }
         steps = Set(d["steps"] as? [String] ?? []); next = n("next", 0); visitOn = n("visitOn", 0); away = d["away"] as? Bool ?? false; made = n("made", 0); t = n("t", 0)
+        if id == "me" { pray = Int(n("pray", 1)) }
+        if let d = d["defs"] as? [NSNumber], d.count == 3 { defs = d.map(\.intValue) }
+        // before there was one setting for everyone, each person had all three: keep the ones that were changed
+        own = (d["own"] as? [String]).map(Set.init) ?? Set([every != 7 ? "reach" : "", visit != 30 ? "visit" : "", pray != 7 ? "pray" : ""].filter { !$0.isEmpty })
     }
     var dict: [String: Any] {
         ["name": name, "phone": phone, "about": about, "email": email, "address": address, "birthday": birthday, "work": work, "family": family, "group": group, "met": met,
-         "care": care.sorted(), "steps": steps.sorted(), "every": every, "visit": visit, "pray": pray, "next": next, "visitOn": visitOn, "away": away, "made": made, "t": t]
+         "care": care.sorted(), "steps": steps.sorted(), "every": every, "visit": visit, "pray": pray, "own": own.sorted(), "defs": defs, "next": next, "visitOn": visitOn, "away": away, "made": made, "t": t]
     }
 }
 struct Photo { var pid: String, d: String, t = 0.0 }
 struct PrayerRequest: Identifiable, Equatable { var id = AppModel.newID(); var pid: String; var text = "", made = Date().timeIntervalSince1970 * 1000, answered = 0.0, how = "", t = 0.0 }
-struct LogItem: Identifiable, Equatable { var id = AppModel.newID(); var pid: String; var kind = "note", text = "", at = Date().timeIntervalSince1970 * 1000, t = 0.0 }
+struct LogItem: Identifiable, Equatable { var id = AppModel.newID(); var pid: String; var kind = "note", text = "", at = Date().timeIntervalSince1970 * 1000, t = 0.0
+    var wasNext = 0.0, wasVisit = 0.0 }          // days this tick settled, so taking the tick back puts them back
 
 enum ShepDoc {
     case person(Person), request(PrayerRequest), log(LogItem), photo(Photo)
@@ -55,7 +62,7 @@ enum ShepDoc {
         case "s-p-": self = .person(Person(id, d))
         case "s-i-": self = .photo(Photo(pid: id, d: s("d"), t: n("t")))
         case "s-q-": self = .request(PrayerRequest(id: id, pid: s("pid"), text: s("text"), made: n("made"), answered: n("answered"), how: s("how"), t: n("t")))
-        case "s-l-": self = .log(LogItem(id: id, pid: s("pid"), kind: s("kind"), text: s("text"), at: n("at"), t: n("t")))
+        case "s-l-": self = .log(LogItem(id: id, pid: s("pid"), kind: s("kind"), text: s("text"), at: n("at"), t: n("t"), wasNext: n("wasNext"), wasVisit: n("wasVisit")))
         default: return nil
         }
     }
@@ -67,9 +74,30 @@ enum ShepDoc {
         case .person(let x): x.dict
         case .photo(let x): ["d": x.d, "t": x.t]
         case .request(let x): ["pid": x.pid, "text": x.text, "made": x.made, "answered": x.answered, "how": x.how, "t": x.t]
-        case .log(let x): ["pid": x.pid, "kind": x.kind, "text": x.text, "at": x.at, "t": x.t]
+        case .log(let x): ["pid": x.pid, "kind": x.kind, "text": x.text, "at": x.at, "t": x.t, "wasNext": x.wasNext, "wasVisit": x.wasVisit]
         }
     }
+}
+
+/// The three things that come round again: following up, visiting and praying.
+enum Duty: String, CaseIterable, Identifiable {
+    case reach, visit, pray
+    var id: String { rawValue }
+    var name: String { switch self { case .reach: "Follow up"; case .visit: "Visit"; case .pray: "Pray" } }
+    var icon: String { switch self { case .reach: "phone.fill"; case .visit: "house.fill"; case .pray: "heart.fill" } }
+    var done: String { switch self { case .reach: "Followed up"; case .visit: "Visited"; case .pray: "Prayed" } }
+    var kind: String { switch self { case .reach: "reached"; case .visit: "visited"; case .pray: "prayed" } }      // what a tick logs
+    var at: Int { switch self { case .reach: 0; case .visit: 1; case .pray: 2 } }
+    var key: WritableKeyPath<Person, Int> { switch self { case .reach: \.every; case .visit: \.visit; case .pray: \.pray } }
+    var choices: [Int] { switch self { case .reach: [1, 3, 7, 14, 30, 60, 90, 0]; case .visit: [7, 14, 30, 60, 90, 180, 0]; case .pray: [1, 2, 3, 7, 14, 30, 0] } }
+    func counts(_ l: LogItem) -> Bool { let k = LogKind.of(l.kind); return switch self { case .reach: k.contact; case .visit: k.visit; case .pray: l.kind == "prayed" } }
+    func on(_ x: Person) -> Bool { self == .pray ? x.isMe || x.care.contains("pray") : x.looked }
+}
+/// One thing to do for one person, and the day it is due.
+struct Job: Identifiable { let x: Person, duty: Duty, due: Date
+    var id: String { duty.rawValue + x.id }
+    var late: Int { max(0, Calendar.current.dateComponents([.day], from: due, to: Calendar.current.startOfDay(for: Date())).day ?? 0) }
+    var lateText: String { let n = late, a = n < 14 ? (n, "day") : n < 60 ? (n / 7, "week") : (n / 30, "month"); return "\(a.0) \(a.1)\(a.0 == 1 ? "" : "s") late" }
 }
 
 enum Care {
@@ -81,9 +109,9 @@ enum Walk {
     static func name(_ i: Int, me: Bool) -> String { me ? steps[i].name.replacingOccurrences(of: "their", with: "my") : steps[i].name }
 }
 struct LogKind { let id: String, name: String, icon: String
-    var contact: Bool { ["called", "messaged", "visited", "met", "study"].contains(id) }
+    var contact: Bool { ["reached", "called", "messaged", "visited", "met", "study"].contains(id) }
     var visit: Bool { ["visited", "met", "study"].contains(id) }
-    static let all = [LogKind(id: "prayed", name: "Prayed", icon: "heart"), LogKind(id: "called", name: "Called", icon: "phone"), LogKind(id: "messaged", name: "Messaged", icon: "message"),
+    static let all = [LogKind(id: "prayed", name: "Prayed", icon: "heart"), LogKind(id: "reached", name: "Followed up", icon: "checkmark.message"), LogKind(id: "called", name: "Called", icon: "phone"), LogKind(id: "messaged", name: "Messaged", icon: "message"),
         LogKind(id: "visited", name: "Visited", icon: "house"), LogKind(id: "met", name: "Met up", icon: "person.2"), LogKind(id: "church", name: "Came to church", icon: "building.columns"), LogKind(id: "study", name: "Bible study", icon: "book"),
         LogKind(id: "read", name: "Read the Bible", icon: "book"), LogKind(id: "fasted", name: "Fasted", icon: "sun.horizon"), LogKind(id: "note", name: "Note", icon: "square.and.pencil")]
     static func of(_ id: String) -> LogKind { all.first { $0.id == id } ?? all[all.count - 1] }
@@ -117,30 +145,28 @@ struct Flock {
     var here: [Person] { people.filter { !$0.away } }
 
     // MARK: what is due
-    private func after(_ days: Int, _ ms: Double) -> Date? { Calendar.current.date(byAdding: .day, value: days, to: Calendar.current.startOfDay(for: Date(ms: ms))) }
-    /// The day to reach out: the day you set, or so many days after you were last in touch.
-    func reachDue(_ x: Person) -> Date? {
-        guard !x.isMe, !x.away else { return nil }
-        if x.next > 0 { return after(0, x.next) }
-        guard x.every > 0, x.looked else { return nil }
-        return contacted(x.id).map { after(x.every, $0) } ?? after(0, x.made)
+    /// So many days on from a moment, as a whole day. 30, 60, 90 and 180 are calendar months, so "every month" keeps its date.
+    private func after(_ days: Int, _ ms: Double) -> Date? {
+        let c = Calendar.current, d = c.startOfDay(for: Date(ms: ms))
+        return days >= 30 && days % 30 == 0 ? c.date(byAdding: .month, value: days / 30, to: d) : c.date(byAdding: .day, value: days, to: d)
     }
-    /// The day to visit or meet up: the one you planned, or so many days after the last. Someone new gets a week first.
-    func visitDue(_ x: Person) -> Date? {
-        guard !x.isMe, !x.away else { return nil }
-        if x.visitOn > 0 { return after(0, x.visitOn) }
-        guard x.visit > 0, x.looked else { return nil }
-        return visited(x.id).map { after(x.visit, $0) } ?? after(min(7, x.visit), x.made)
+    /// How often, in days: their own, or what you set for everyone.
+    func often(_ x: Person, _ d: Duty) -> Int { x.isMe ? (d == .pray ? x.pray : 0) : x.own.contains(d.rawValue) ? x[keyPath: d.key] : me.defs[d.at] }
+    func last(_ x: Person, _ d: Duty) -> Double? { last(x.id) { d.counts($0) } }
+    func today(_ x: Person, _ d: Duty) -> LogItem? { logs[x.id]?.first { d.counts($0) && Calendar.current.isDateInToday(Date(ms: $0.at)) } }
+    /// The day it is due: the day you set, or so long after the last time. Someone new is due the day you add them (a visit, within a week).
+    func due(_ x: Person, _ d: Duty) -> Date? {
+        guard !x.away, !x.isMe || d == .pray else { return nil }
+        if d == .reach, x.next > 0 { return after(0, x.next) }
+        if d == .visit, x.visitOn > 0 { return after(0, x.visitOn) }
+        let n = often(x, d)
+        guard n > 0, d.on(x) else { return nil }
+        return last(x, d).map { after(n, $0) } ?? after(d == .visit ? min(7, n) : 0, x.made)
     }
-    func prayDue(_ x: Person) -> Date? {
-        guard !x.away, x.isMe || x.care.contains("pray"), x.pray > 0 else { return nil }
-        return prayed(x.id).map { after(x.pray, $0) } ?? .distantPast
-    }
-    private func now(_ d: (Person) -> Date?, _ l: [Person]) -> [Person] { l.compactMap { x in d(x).map { (x, $0) } }.filter { $0.1 <= Date() }.sorted { $0.1 < $1.1 }.map(\.0) }
-    var toReach: [Person] { now(reachDue, here) }
-    var toVisit: [Person] { now(visitDue, here) }
-    /// Who to pray for, the longest wait first, you last.
-    var toPray: [Person] { now(prayDue, here) + now(prayDue, [me]) }
+    /// Everything with a day, the longest wait first.
+    var jobs: [Job] { (here + [me]).flatMap { x in Duty.allCases.compactMap { d in due(x, d).map { Job(x: x, duty: d, due: $0) } } }.sorted { ($0.due, $0.x.name, $0.duty.at) < ($1.due, $1.x.name, $1.duty.at) } }
+    /// Who to pray for now, the longest wait first, you last.
+    var toPray: [Person] { let l = jobs.filter { $0.duty == .pray && $0.due <= Date() }.map(\.x); return l.filter { !$0.isMe } + l.filter(\.isMe) }
     /// People who used to come and have missed the last two weeks or more, the longest first.
     var missing: [Person] { here.map { ($0, church($0)) }.filter { $0.1.last != nil && $0.1.missed >= 2 }.sorted { $0.1.missed > $1.1.missed }.map(\.0) }
 
@@ -225,6 +251,38 @@ extension AppModel {
         if k.visit, who.visitOn > 0, who.visitOn < end, x.at >= start(who.visitOn) { who.visitOn = 0 }
         if who != was { save(who) }
     }
+    /// Tick something off for today. It comes round again by itself, counted from today; a day you had set is settled.
+    func tick(_ id: String, _ d: Duty) {
+        guard let was = flock.person(id) else { return }
+        save(LogItem(pid: id, kind: d.kind, at: now, wasNext: d == .pray ? 0 : was.next, wasVisit: d == .visit ? was.visitOn : 0))
+        if d != .pray, case .person(var x)? = shep["s-p-" + id], d == .reach ? x.next > 0 : x.visitOn > 0 { if d == .reach { x.next = 0 } else { x.visitOn = 0 }; save(x) }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+    /// Take a tick back. If you wrote something in it, the words stay as a note.
+    func untick(_ l: LogItem) {
+        if l.text.isEmpty { removeDoc("s-l-" + l.id) } else { var n = l; n.kind = "note"; save(n) }
+        if case .person(let x)? = shep["s-p-" + l.pid] {
+            var y = x
+            if y.next == 0 { y.next = l.wasNext }
+            if y.visitOn == 0 { y.visitOn = l.wasVisit }
+            if y != x { save(y) }
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+    /// Put something off to another day.
+    func move(_ id: String, _ d: Duty, days: Int) {
+        guard var x = flock.person(id), let day = Calendar.current.date(byAdding: .day, value: days, to: Date()) else { return }
+        if d == .visit { let t = x.visitOn > 0 ? Date(ms: x.visitOn) : Date(), c = Calendar.current
+            x.visitOn = (c.date(bySettingHour: x.visitOn > 0 ? c.component(.hour, from: t) : 18, minute: x.visitOn > 0 ? c.component(.minute, from: t) : 0, second: 0, of: day) ?? day).ms } else { x.next = day.ms }
+        save(x)
+    }
+    /// How often for one person; nil goes back to what you set for everyone.
+    func often(_ id: String, _ d: Duty, _ n: Int?) {
+        guard var x = flock.person(id) else { return }
+        if let n { x[keyPath: d.key] = n; x.own.insert(d.rawValue) } else { x.own.remove(d.rawValue) }
+        if !x.isMe, !d.on(x) { x.care.insert(d == .pray ? "pray" : "follow") }
+        save(x)
+    }
     /// Mark someone as at church on a day, or take it back. An entry you wrote something in becomes a note, so no words are lost.
     func toggleChurch(_ id: String, _ day: Date) {
         let had = (flock.logs[id] ?? []).filter { $0.kind == "church" && Flock.cal.isDate(Date(ms: $0.at), inSameDayAs: day) }
@@ -287,9 +345,7 @@ extension AppModel {
     func removePerson(_ id: String) { for k in shep.filter({ $0.value.pid == id }).keys { removeDoc(k) }; storePhoto(id) }
     /// Log a prayer for today, or take today's back.
     func togglePrayed(_ id: String) {
-        if let l = flock.logs[id]?.first(where: { $0.kind == "prayed" && Calendar.current.isDateInToday(Date(ms: $0.at)) }) { if l.text.isEmpty { removeDoc("s-l-" + l.id) } }
-        else { save(LogItem(pid: id, kind: "prayed")) }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if let x = flock.person(id), let l = flock.today(x, .pray) { untick(l) } else { tick(id, .pray) }
     }
 
     // MARK: reminders (made on the phone itself)
@@ -315,7 +371,7 @@ extension AppModel {
                     days[at, default: []].append(what)
                 }
                 for x in f.here {
-                    add(f.reachDue(x), "Reach out to \(x.first)"); add(f.visitDue(x), "Visit \(x.first)")
+                    add(f.due(x, .reach), "Follow up \(x.first)"); add(f.due(x, .visit), "Visit \(x.first)")
                     if let b = Birthday.next(x.birthday), !cal.isDateInToday(b) || cal.component(.hour, from: Date()) < 9 { add(b, "\(x.first)’s birthday") }
                 }
                 for (at, names) in days.sorted(by: { $0.key < $1.key }).prefix(50) {

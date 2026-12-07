@@ -216,7 +216,7 @@ struct WordBar: View {
             }
         }
         .padding(16).frame(maxWidth: 420)
-        .background(RoundedRectangle(cornerRadius: 24).fill(p.card).shadow(color: .black.opacity(p.dark ? 0.45 : 0.16), radius: 20, y: 8))
+        .glass(p, RoundedRectangle(cornerRadius: 30, style: .continuous), tint: p.card.opacity(0.45))
         .padding(.horizontal, 12).padding(.bottom, 8)
     }
 }

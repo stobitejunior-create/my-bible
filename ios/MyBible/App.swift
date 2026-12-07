@@ -75,9 +75,7 @@ struct NavBar: View {
             }
         }
         .padding(5).frame(maxWidth: 400)
-        .background(Capsule().fill(p.card.opacity(0.82))).background(Capsule().fill(.ultraThinMaterial))
-        .overlay(Capsule().stroke(p.line, lineWidth: 0.5))
-        .shadow(color: .black.opacity(p.dark ? 0.45 : 0.14), radius: 18, y: 6)
+        .glass(p, tint: p.card.opacity(0.25))
         .padding(.horizontal, 18).padding(.bottom, 4)
     }
 }

@@ -35,10 +35,10 @@ struct SettingsSheet: View {
                     Toggle("Strong’s underlines", isOn: $m.strongs)
                 } footer: { Text("Red letters and God’s words are in most versions. Strong’s underlines are in the KJV and BSB; in other versions, More on a verse shows the KJV’s Strong’s words.") }
             }
-            .scrollContentBackground(.hidden).background(p.side)
+            .scrollContentBackground(.hidden).background(GlassBack())
             .navigationTitle("Reading").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .sheet(isPresented: $pickCompare) { VersionPicker(compare: true).environment(\.palette, p) }
+            .sheet(isPresented: $pickCompare) { VersionPicker(compare: true).carry(m, p) }
         }
         .tint(p.accent)
     }
@@ -58,7 +58,7 @@ struct SearchView: View {
         NavigationStack {
             List {
                 if let r = Bible.parse(q) {
-                    Button { open(r.0, r.1, r.2) } label: { Label("Go to \(Bible.ref(r.0, r.1, r.2))", systemImage: "arrow.right.circle.fill").foregroundStyle(p.accent) }.listRowBackground(p.card)
+                    Button { open(r.0, r.1, r.2) } label: { Label("Go to \(Bible.ref(r.0, r.1, r.2))", systemImage: "arrow.right.circle.fill").foregroundStyle(p.accent) }.listRowBackground(p.pane)
                 }
                 if q.count >= 3 { Text(total == 0 ? "No verses found" : "\(total.formatted()) \(total == 1 ? "verse" : "verses")\(total > results.count ? ", showing \(results.count)" : "")").font(.system(size: 13)).foregroundStyle(p.muted).listRowBackground(Color.clear) }
                 ForEach(Array(results.enumerated()), id: \.offset) { _, r in
@@ -67,10 +67,10 @@ struct SearchView: View {
                             Text(Bible.ref(r.b, r.c, r.v)).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(p.accent)
                             Text(r.text).font(Fonts.font(m.font, 16)).foregroundStyle(p.ink).multilineTextAlignment(.leading)
                         }
-                    }.listRowBackground(p.card)
+                    }.listRowBackground(p.pane)
                 }
             }
-            .scrollContentBackground(.hidden).background(p.side)
+            .scrollContentBackground(.hidden).background(GlassBack())
             .searchable(text: $q, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search, or type John 3:16")
             .onSubmit(of: .search) { if let r = Bible.parse(q) { open(r.0, r.1, r.2) } }
             .onChange(of: q) { _, v in run(v) }
@@ -113,7 +113,7 @@ struct MenuSheet: View {
                             Text(VerseText.plain(Bible.verse(m.version, vb, vc, vv))).font(Fonts.font(m.font, 17)).foregroundStyle(p.ink).multilineTextAlignment(.leading)
                             Text("\(Bible.ref(vb, vc, vv)) · \(m.ver.abbr)").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(p.accent)
                         }.padding(.vertical, 4)
-                    }.listRowBackground(p.card)
+                    }.listRowBackground(p.pane)
                 }
                 Section {
                     row("Highlights and notes", "highlighter", "\(m.marks.count)") { go(.marks) }
@@ -131,7 +131,7 @@ struct MenuSheet: View {
                     row("Sync", "arrow.triangle.2.circlepath", m.syncOn ? "On" : "Off") { go(.sync) }
                 } footer: { Text("iCloud Drive keeps your highlights, notes, bookmarks and Shepherding the same on your iPhone and iPad. Sync also keeps them the same as the Mac app and the phone site.") }
             }
-            .scrollContentBackground(.hidden).background(p.side)
+            .scrollContentBackground(.hidden).background(GlassBack())
             .navigationTitle("My Bible").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
@@ -141,7 +141,7 @@ struct MenuSheet: View {
     private func row(_ t: String, _ icon: String, _ detail: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack { Label(t, systemImage: icon).foregroundStyle(p.ink); Spacer(); Text(detail).foregroundStyle(p.muted); Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.faint) }
-        }.listRowBackground(p.card)
+        }.listRowBackground(p.pane)
     }
 }
 
@@ -172,10 +172,10 @@ struct MarksView: View {
                                 .multilineTextAlignment(.leading)
                             if !mk.note.isEmpty { Text(mk.note).font(.system(size: 13.5)).foregroundStyle(p.muted).padding(.leading, 10).overlay(alignment: .leading) { Rectangle().fill(p.line).frame(width: 2) } }
                         }
-                    }.listRowBackground(p.card)
+                    }.listRowBackground(p.pane)
                 }
             }
-            .scrollContentBackground(.hidden).background(p.side)
+            .scrollContentBackground(.hidden).background(GlassBack())
             .navigationTitle("Highlights and notes").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
@@ -185,7 +185,7 @@ struct MarksView: View {
         Button { filter = id } label: {
             HStack(spacing: 5) { if let c { Circle().fill(c).frame(width: 10, height: 10) }; Text(name) }
                 .font(.system(size: 12.5)).padding(.horizontal, 11).padding(.vertical, 6).foregroundStyle(filter == id ? p.accent : p.ink)
-                .background(Capsule().fill(p.card)).overlay(Capsule().stroke(filter == id ? p.accent : p.line, lineWidth: filter == id ? 1 : 0.5))
+                .pane(p, Capsule(), on: filter == id)
         }.buttonStyle(.plain)
     }
 }
@@ -208,11 +208,11 @@ struct SpotsView: View {
                             if bookmarks { Text(VerseText.plain(Bible.verse(m.version, s.b, s.c - 1, s.v))).font(.system(size: 13.5)).foregroundStyle(p.muted).lineLimit(2) }
                             else if s.t > 0 { Text(Date(timeIntervalSince1970: s.t / 1000).formatted(.relative(presentation: .named))).font(.system(size: 12.5)).foregroundStyle(p.muted) }
                         }
-                    }.listRowBackground(p.card)
+                    }.listRowBackground(p.pane)
                 }
                 .onDelete { idx in if bookmarks { for i in idx.sorted(by: >) { let s = m.bookmarks[i]; m.toggleBookmark(s.b, s.c, s.v) } } }
             }
-            .scrollContentBackground(.hidden).background(p.side)
+            .scrollContentBackground(.hidden).background(GlassBack())
             .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
@@ -256,7 +256,7 @@ struct SyncView: View {
                     }
                 }
             }
-            .scrollContentBackground(.hidden).background(p.side)
+            .scrollContentBackground(.hidden).background(GlassBack())
             .navigationTitle("Sync").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
@@ -304,7 +304,7 @@ struct CloudView: View {
                     } footer: { Text("Pick (or make) a folder in iCloud Drive, such as “My Bible”. The app keeps your highlights, notes, bookmarks and Shepherding there, and your iPhone and iPad stay the same when they both use that folder.") }
                 }
             }
-            .scrollContentBackground(.hidden).background(p.side)
+            .scrollContentBackground(.hidden).background(GlassBack())
             .navigationTitle("iCloud Drive").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { r in if case .success(let u) = r { m.setCloudFolder(u) } }

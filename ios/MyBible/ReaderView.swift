@@ -34,7 +34,7 @@ struct ReaderView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            p.bg.ignoresSafeArea()
+            GlassBack(quiet: true)
             chapterScroll
                 .id("\(m.book).\(m.chapter).\(m.version)")
                 .transition(.asymmetric(insertion: .move(edge: turnDir > 0 ? .trailing : .leading), removal: .move(edge: turnDir > 0 ? .leading : .trailing)))
@@ -52,7 +52,7 @@ struct ReaderView: View {
             if m.fullScreen && showExit {
                 Button { withAnimation(.snappy) { m.fullScreen = false; showExit = false } } label: {
                     Label("Exit full screen", systemImage: "arrow.down.right.and.arrow.up.left").font(.system(size: 13, weight: .semibold))
-                        .padding(.horizontal, 14).frame(height: 34).background(Capsule().fill(.ultraThinMaterial)).foregroundStyle(p.ink)
+                        .padding(.horizontal, 14).frame(height: 34).foregroundStyle(p.ink).glass(p, touch: true)
                 }
                 .frame(maxHeight: .infinity, alignment: .top).padding(.top, 10)
                 .transition(.opacity)
@@ -70,8 +70,8 @@ struct ReaderView: View {
         .onChange(of: m.tab) { _, t in if t == .bible { barHidden = false } else { selected = []; wordMenu = nil; wordSel = nil } }
         .onChange(of: m.fontSize) { wordMenu = nil; wordSel = nil }
         .onChange(of: dragging) { _, d in holding = d; if !d { grab = nil; pressedAt = Date() } }
-        .fullScreenCover(isPresented: $slides) { SlideshowView { b, c, v in open(b, c, verse: v) }.environment(m) }
-        .sheet(item: $sheet) { s in sheetView(s).environment(\.palette, p).preferredColorScheme(p.dark ? .dark : .light) }
+        .fullScreenCover(isPresented: $slides) { SlideshowView { b, c, v in open(b, c, verse: v) }.carry(m, p) }
+        .sheet(item: $sheet) { s in sheetView(s).carry(m, p) }
         .onChange(of: m.book) { selected = []; wordMenu = nil; wordSel = nil; holding = false }
         .onChange(of: m.chapter) { selected = []; wordMenu = nil; wordSel = nil; holding = false }
         .onChange(of: m.version) { wordMenu = nil; wordSel = nil; holding = false }
@@ -183,23 +183,24 @@ struct ReaderView: View {
     // MARK: top bar
     private var topBar: some View {
         HStack(spacing: 6) {
-            Button { sheet = .menu } label: { Image(systemName: "line.3.horizontal").font(.system(size: 18, weight: .regular)).frame(width: 40, height: 36) }
+            Button { sheet = .menu } label: { Image(systemName: "line.3.horizontal").font(.system(size: 17, weight: .medium)).frame(width: 44, height: 44).contentShape(Circle()) }.glass(p, Circle(), touch: true)
             Spacer(minLength: 0)
             HStack(spacing: 0) {
-                Button { sheet = .books } label: { Text(Bible.ref(m.book, m.chapter)).font(.system(size: 15, weight: .semibold)).padding(.horizontal, 12).frame(height: 32) }
+                Button { sheet = .books } label: { Text(Bible.ref(m.book, m.chapter)).font(.system(size: 15, weight: .semibold)).padding(.leading, 16).padding(.trailing, 11).frame(height: 44).lineLimit(1) }
                 Rectangle().fill(p.line).frame(width: 1, height: 16)
-                Button { sheet = .versions } label: { Text(m.ver.abbr).font(.system(size: 12, weight: .semibold)).tracking(0.6).foregroundStyle(p.muted).padding(.horizontal, 11).frame(height: 32) }
+                Button { sheet = .versions } label: { Text(m.ver.abbr).font(.system(size: 12, weight: .semibold)).tracking(0.6).foregroundStyle(p.muted).padding(.leading, 11).padding(.trailing, 16).frame(height: 44).lineLimit(1).fixedSize() }
             }
-            .background(Capsule().fill(p.ink.opacity(0.05))).overlay(Capsule().stroke(p.line, lineWidth: 0.5))
+            .glass(p, touch: true)
             Spacer(minLength: 0)
-            Button { sheet = .search } label: { Image(systemName: "magnifyingglass").font(.system(size: 16)).frame(width: 34, height: 36) }
-            Button { if speaker.on { speaker.stop() } else { listen() } } label: { Image(systemName: speaker.on ? "speaker.wave.2.fill" : "headphones").font(.system(size: 16)).frame(width: 34, height: 36) }
-            Button { sheet = .settings } label: { Text("Aa").font(.system(size: 15, weight: .medium)).frame(width: 36, height: 36) }
+            HStack(spacing: 0) {
+            Button { sheet = .search } label: { Image(systemName: "magnifyingglass").font(.system(size: 16)).frame(width: 34, height: 44) }
+            Button { if speaker.on { speaker.stop() } else { listen() } } label: { Image(systemName: speaker.on ? "speaker.wave.2.fill" : "headphones").font(.system(size: 16)).frame(width: 34, height: 44) }
+            Button { sheet = .settings } label: { Text("Aa").font(.system(size: 15, weight: .medium)).frame(width: 36, height: 44) }
+            }.padding(.horizontal, 5).glass(p, touch: true)
         }
         .foregroundStyle(p.ink)
-        .padding(.horizontal, 8).padding(.vertical, 6)
-        .background(.bar.opacity(0.0001)).background(p.bg.opacity(0.86)).background(.ultraThinMaterial)
-        .overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 0.5) }
+        .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 8)
+        .background { LinearGradient(stops: [.init(color: p.bg, location: 0), .init(color: p.bg.opacity(0.85), location: 0.55), .init(color: p.bg.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom).padding(.bottom, -14).ignoresSafeArea(edges: .top).allowsHitTesting(false) }
     }
 
     // MARK: the chapter
@@ -416,7 +417,7 @@ struct HighlightBar: View {
         }
         .padding(16)
         .frame(maxWidth: 420)
-        .background(RoundedRectangle(cornerRadius: 24).fill(p.card).shadow(color: .black.opacity(p.dark ? 0.45 : 0.16), radius: 20, y: 8))
+        .glass(p, RoundedRectangle(cornerRadius: 30, style: .continuous), tint: p.card.opacity(0.45))
         .padding(.horizontal, 12).padding(.bottom, 8)
         .onChange(of: verses) { copied = false }
     }
@@ -437,8 +438,7 @@ struct PillStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size: 13, weight: .medium)).padding(.horizontal, 16).padding(.vertical, 9)
             .foregroundStyle(primary ? .white : p.ink)
-            .background(Capsule().fill(primary ? p.accent : p.card))
-            .overlay(Capsule().stroke(primary ? .clear : p.line, lineWidth: 0.5))
+            .glass(p, tint: primary ? p.accent : nil, touch: true)
             .opacity(configuration.isPressed ? 0.7 : 1)
     }
 }

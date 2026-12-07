@@ -6,6 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 python3 ios/make_data.py >/dev/null
+node ios/make_makarios.mjs >/dev/null || echo "Couldn’t refresh the Dag Heward-Mills list; using the last one"
 DD="$HOME/Library/Developer/Xcode/DerivedData/MyBible-cli"
 xcodebuild -project ios/MyBible.xcodeproj -scheme MyBible -configuration Release -destination 'generic/platform=iOS' \
   -derivedDataPath "$DD" -allowProvisioningUpdates build -quiet 2>&1 | grep -E "error|warning: .*provision" || true

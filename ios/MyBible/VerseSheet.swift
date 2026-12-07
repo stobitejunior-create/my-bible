@@ -43,7 +43,7 @@ struct VerseSheet: View {
                     label("Note")
                     TextEditor(text: $note)
                         .font(.system(size: 16)).scrollContentBackground(.hidden).frame(minHeight: 100)
-                        .padding(8).background(RoundedRectangle(cornerRadius: 10).fill(p.card)).overlay(RoundedRectangle(cornerRadius: 10).stroke(p.line, lineWidth: 0.5))
+                        .padding(8).pane(p, RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .onChange(of: note) { _, v in
                             saved = false; noteTask?.cancel()
                             noteTask = Task { try? await Task.sleep(for: .milliseconds(600)); if !Task.isCancelled { m.setMark(b, c + 1, verse, note: v); saved = true } }
@@ -69,7 +69,7 @@ struct VerseSheet: View {
                             ForEach(Array(words.enumerated()), id: \.offset) { _, w in
                                 Button { strongs(w.word, w.ids[0]) } label: {
                                     Text(w.word).font(Fonts.font(m.font, 15)).foregroundStyle(p.ink).padding(.horizontal, 11).padding(.vertical, 5)
-                                        .background(Capsule().fill(p.card)).overlay(Capsule().stroke(p.line, lineWidth: 0.5))
+                                        .pane(p, Capsule())
                                 }
                             }
                         }
@@ -104,7 +104,7 @@ struct VerseSheet: View {
                 }
                 .padding(.horizontal, 20).padding(.bottom, 40)
             }
-            .background(p.side)
+            .background(GlassBack())
             .navigationTitle(Bible.ref(b, c, verse)).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onAppear { note = mk?.note ?? "" }
@@ -188,7 +188,7 @@ struct StrongsView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding(20)
             }
-            .background(p.side)
+            .background(GlassBack())
             .navigationTitle("Strong’s").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
@@ -245,7 +245,7 @@ struct BookPicker: View {
                     }.padding(16)
                 }
             }
-            .background(p.side)
+            .background(GlassBack())
             .navigationTitle(chapter.map { Bible.ref(book!, $0) } ?? book.map { Bible.names[$0] } ?? "Books").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if book != nil { ToolbarItem(placement: .cancellationAction) { Button { if chapter != nil { chapter = nil } else { book = nil } } label: { Label("Back", systemImage: "chevron.left") } } }
@@ -303,14 +303,14 @@ struct VersionPicker: View {
         NavigationStack {
             List {
                 if compare {
-                    Button { m.compare = ""; dismiss() } label: { row("Off", "No second version", m.compare.isEmpty) }.listRowBackground(p.card)
+                    Button { m.compare = ""; dismiss() } label: { row("Off", "No second version", m.compare.isEmpty) }.listRowBackground(p.pane)
                 }
                 Section("Free versions") { ForEach(Bible.builtIn) { v in item(v) } }
                 if !Bible.imported.isEmpty {
                     Section { ForEach(Bible.imported) { v in item(v) } } header: { Text("Your versions") } footer: { Text("Your own copies, on this device only.") }
                 }
             }
-            .scrollContentBackground(.hidden).background(p.side)
+            .scrollContentBackground(.hidden).background(GlassBack())
             .navigationTitle(compare ? "Show alongside" : "Version").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
@@ -319,7 +319,7 @@ struct VersionPicker: View {
     }
     private func item(_ v: Bible.Version) -> some View {
         Button { if compare { m.compare = v.id } else { m.version = v.id }; dismiss() } label: { row(v.abbr, v.name, (compare ? m.compare : m.version) == v.id) }
-            .listRowBackground(p.card)
+            .listRowBackground(p.pane)
     }
     private func row(_ a: String, _ n: String, _ on: Bool) -> some View {
         HStack {

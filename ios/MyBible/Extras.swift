@@ -93,7 +93,7 @@ struct ListenBar: View {
         .foregroundStyle(p.ink)
         .padding(.leading, 16).padding(.trailing, 8).padding(.vertical, 6)
         .frame(maxWidth: 460)
-        .background(Capsule().fill(p.card).shadow(color: .black.opacity(p.dark ? 0.45 : 0.16), radius: 18, y: 6))
+        .glass(p, tint: p.card.opacity(0.35))
         .padding(.horizontal, 12).padding(.bottom, 8)
     }
     private func speed(_ r: Double) -> String { r == 1 ? "1×" : String(format: "%g×", r) }
@@ -143,7 +143,7 @@ struct VerseImageSheet: View {
                     }
                 }.padding(.top, 16).padding(.bottom, 30)
             }
-            .background(p.side)
+            .background(GlassBack())
             .navigationTitle("Verse image").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onAppear { render() }

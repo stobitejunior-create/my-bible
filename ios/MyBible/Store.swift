@@ -127,7 +127,7 @@ final class AppModel {
             "marks": marks.mapValues { $0.dict },
             "bookmarks": bookmarks.map { ["b": $0.b, "c": $0.c, "v": $0.v, "t": $0.t] },
             "history": history.map { ["b": $0.b, "c": $0.c, "t": $0.t] },
-            "bookmarksT": bookmarksT, "tomb": tomb, "rpos": rpos, "shep": shep.mapValues(\.dict),
+            "bookmarksT": bookmarksT, "tomb": tomb, "rpos": rpos, "shep": shepPlain,
             "session": session ?? NSNull(), "outbox": outbox, "syncLast": syncLast, "syncAt": syncAt,
         ]
         if let d = try? JSONSerialization.data(withJSONObject: s) { try? d.write(to: stateURL, options: .atomic) }
@@ -140,6 +140,7 @@ final class AppModel {
         bookmarksT = s["bookmarksT"] as? Double ?? 0
         tomb = s["tomb"] as? [String: Double] ?? [:]
         for (k, v) in s["shep"] as? [String: [String: Any]] ?? [:] { shep[k] = ShepDoc(k, v) }
+        loadPhotos()
         rpos = s["rpos"] as? [String: [String: Any]] ?? [:]
         session = s["session"] as? [String: Any]
         outbox = s["outbox"] as? [String: [String: Any]] ?? [:]
@@ -161,7 +162,7 @@ final class AppModel {
 
     /// Queue a change for the other devices (nil = deleted).
     func put(_ id: String, _ data: [String: Any]?) {
-        outbox[id] = data.map { ["data": $0] } ?? ["deleted": true, "data": [String: Any]()]
+        outbox[id] = data.map { id.hasPrefix("s-i-") ? ["photo": true] : ["data": $0] } ?? ["deleted": true, "data": [String: Any]()]
         cloudSoon()
         guard syncOn else { return }
         pushTask?.cancel()
@@ -263,14 +264,14 @@ final class AppModel {
                 // anything only on this device goes up too
                 let have = Set(rows.compactMap { $0["id"] as? String })
                 for (k, m) in marks where !have.contains(k) && outbox[k] == nil { outbox[k] = ["data": m.dict] }
-                for (k, d) in shep where !have.contains(k) && outbox[k] == nil { outbox[k] = ["data": d.dict] }
+                for (k, d) in shep where !have.contains(k) && outbox[k] == nil { outbox[k] = k.hasPrefix("s-i-") ? ["photo": true] : ["data": d.dict] }
                 if !bookmarks.isEmpty && !have.contains("x-bookmarks") { outbox["x-bookmarks"] = ["data": ["list": bookmarks.map { ["b": $0.b, "c": $0.c, "v": $0.v, "t": $0.t] }]] }
             }
             apply(rows, first: first)
             if let last = rows.compactMap({ $0["updated_at"] as? String }).max(), last > syncLast { syncLast = last }
             let snap = outbox, ids = Array(snap.keys)
-            for i in stride(from: 0, to: ids.count, by: 200) {
-                let part = ids[i..<min(i + 200, ids.count)].map { id -> [String: Any] in ["id": id, "data": snap[id]?["data"] ?? [String: Any](), "deleted": snap[id]?["deleted"] as? Bool ?? false] }
+            for i in stride(from: 0, to: ids.count, by: 100) {
+                let part = ids[i..<min(i + 100, ids.count)].map { id -> [String: Any] in ["id": id, "data": snap[id]?["data"] ?? (snap[id]?["photo"] != nil ? shep[id]?.dict : nil) ?? [String: Any](), "deleted": snap[id]?["deleted"] as? Bool ?? false] }
                 _ = try await rest("POST", "bible_docs?on_conflict=user_id,id", part, ["Prefer": "resolution=merge-duplicates,return=minimal"])
             }
             for id in ids { outbox[id] = nil }
@@ -287,8 +288,9 @@ final class AppModel {
                 marks[id] = d.flatMap { Mark($0) }
                 if marks[id] == nil { tomb[id] = now }
             } else if id.hasPrefix("s-") {
-                if first, let mine = shep[id], d == nil || mine.t > ShepDoc.num(d!["t"]) { outbox[id] = ["data": mine.dict]; continue }
+                if first, let mine = shep[id], d == nil || mine.t > ShepDoc.num(d!["t"]) { outbox[id] = id.hasPrefix("s-i-") ? ["photo": true] : ["data": mine.dict]; continue }
                 shep[id] = d.flatMap { ShepDoc(id, $0) }
+                if id.hasPrefix("s-i-") { storePhoto(String(id.dropFirst(4))) }
                 if shep[id] == nil { tomb[id] = now } else { tomb[id] = nil }
             } else if id == "x-bookmarks" {
                 let theirs = Self.spots(d?["list"])
@@ -348,10 +350,12 @@ final class AppModel {
             NSFileCoordinator().coordinate(readingItemAt: file, options: [], error: &err) { u in out = try? Data(contentsOf: u) }
             return out
         } }.value
-        if let theirs, let j = try? JSONSerialization.jsonObject(with: theirs) as? [String: Any] { merge(j) }
+        var theirPhotos: [String: Double] = [:]
+        if let theirs, let j = try? JSONSerialization.jsonObject(with: theirs) as? [String: Any] { merge(j); theirPhotos = (j["photoT"] as? [String: NSNumber] ?? [:]).mapValues(\.doubleValue) }
+        await cloudPhotos(dir, theirPhotos)
         let doc: [String: Any] = [
             "app": "My Bible", "v": 1, "t": now,
-            "marks": marks.mapValues { $0.dict }, "tomb": tomb, "shep": shep.mapValues(\.dict),
+            "marks": marks.mapValues { $0.dict }, "tomb": tomb, "shep": shepPlain, "photoT": photoTimes,
             "bookmarks": bookmarks.map { ["b": $0.b, "c": $0.c, "v": $0.v, "t": $0.t] }, "bookmarksT": bookmarksT,
             "history": history.prefix(100).map { ["b": $0.b, "c": $0.c, "t": $0.t] },
         ]
@@ -365,6 +369,21 @@ final class AppModel {
         } }.value
         if let wrote { cloudError = wrote } else { cloudError = ""; cloudAt = now }
         persist()
+    }
+    /// Photos are files of their own in "My Bible Photos", written only when they change.
+    @MainActor private func cloudPhotos(_ dir: URL, _ theirs: [String: Double]) async {
+        let box = dir.appendingPathComponent("My Bible Photos"), mine = photoTimes
+        let want = theirs.filter { $0.value > max(mine[$0.key] ?? 0, tomb["s-i-" + $0.key] ?? 0) }
+        let give = mine.filter { $0.value > (theirs[$0.key] ?? 0) }.keys.compactMap { id -> (String, Data)? in if case .photo(let x)? = shep["s-i-" + id], let d = Data(base64Encoded: x.d) { return (id, d) }; return nil }
+        guard !want.isEmpty || !give.isEmpty else { return }
+        let got: [(String, Data)] = await Task.detached { Self.coordinated(dir) {
+            var out: [(String, Data)] = []
+            if !give.isEmpty { try? FileManager.default.createDirectory(at: box, withIntermediateDirectories: true) }
+            for (id, d) in give { var e: NSError?; NSFileCoordinator().coordinate(writingItemAt: box.appendingPathComponent(id + ".jpg"), options: .forReplacing, error: &e) { try? d.write(to: $0, options: .atomic) } }
+            for id in want.keys { var e: NSError?; NSFileCoordinator().coordinate(readingItemAt: box.appendingPathComponent(id + ".jpg"), options: [], error: &e) { if let d = try? Data(contentsOf: $0) { out.append((id, d)) } } }
+            return out
+        } }.value
+        for (id, d) in got { let x = ShepDoc.photo(Photo(pid: id, d: d.base64EncodedString(), t: want[id] ?? now)); shep[x.key] = x; tomb[x.key] = nil; put(x.key, x.dict); storePhoto(id) }
     }
     nonisolated private static func coordinated<T>(_ dir: URL, _ f: () -> T) -> T {
         let ok = dir.startAccessingSecurityScopedResource(); defer { if ok { dir.stopAccessingSecurityScopedResource() } }
@@ -383,7 +402,7 @@ final class AppModel {
         }
         for (k, t) in j["tomb"] as? [String: Double] ?? [:] where k.hasPrefix("s-") && t > max(shep[k]?.t ?? 0, tomb[k] ?? 0) {
             let had = shep[k] != nil; shep[k] = nil; tomb[k] = t
-            if had { put(k, nil); changed = true }
+            if had { put(k, nil); changed = true; if k.hasPrefix("s-i-") { storePhoto(String(k.dropFirst(4))) } }
         }
         for (k, t) in j["tomb"] as? [String: Double] ?? [:] where !k.hasPrefix("s-") && t > max(marks[k]?.t ?? 0, tomb[k] ?? 0) {
             let had = marks[k] != nil; marks[k] = nil; tomb[k] = t

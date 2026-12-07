@@ -52,8 +52,8 @@ struct VerseSheet: View {
 
                     HStack(spacing: 8) {
                         Button { m.toggleBookmark(b, c + 1, verse) } label: { Label(m.isBookmarked(b, c + 1, verse) ? "Bookmarked" : "Bookmark", systemImage: m.isBookmarked(b, c + 1, verse) ? "bookmark.fill" : "bookmark") }
-                        Button { UIPasteboard.general.string = "“\(VerseText.plain(raw))” \(Bible.ref(b, c, verse)) (\(m.ver.abbr))"; copied = true } label: { Label(copied ? "Copied" : "Copy", systemImage: "doc.on.doc") }
-                        ShareLink(item: "“\(VerseText.plain(raw))” \(Bible.ref(b, c, verse)) (\(m.ver.abbr))") { Label("Share", systemImage: "square.and.arrow.up") }
+                        Button { Quote(ref: "\(Bible.ref(b, c, verse)) (\(m.ver.abbr))", text: VerseText.plain(raw)).copy(); copied = true } label: { Label(copied ? "Copied" : "Copy", systemImage: "doc.on.doc") }
+                        ShareLink(item: Quote(ref: "\(Bible.ref(b, c, verse)) (\(m.ver.abbr))", text: VerseText.plain(raw)).plain) { Label("Share", systemImage: "square.and.arrow.up") }
                     }
                     .buttonStyle(PillStyle(p: p)).labelStyle(.titleAndIcon).padding(.top, 8)
                     HStack(spacing: 8) {

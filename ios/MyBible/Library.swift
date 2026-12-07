@@ -181,6 +181,7 @@ struct LibraryView: View {
     @State private var q = ""
     @AppStorage("libTab") private var tab = "reading"
     @AppStorage("libSort") private var sort = "title"
+    @AppStorage("libList") private var list = false
     @State private var picking = false
     @State private var reading: Book? = nil
     @State private var renaming: Renaming? = nil
@@ -225,6 +226,7 @@ struct LibraryView: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
+                        if shelf.hasFolder { Picker("View", selection: $list) { Label("Grid", systemImage: "square.grid.2x2").tag(false); Label("List", systemImage: "list.bullet").tag(true) }.pickerStyle(.inline) }
                         if shelf.hasFolder { Button { Task { await shelf.scan() } } label: { Label("Look for new books", systemImage: "arrow.clockwise") } }
                         Button { picking = true } label: { Label(shelf.hasFolder ? "Choose another folder" : "Choose your books folder", systemImage: "folder") }
                     } label: { Image(systemName: shelf.scanning ? "hourglass" : "ellipsis.circle") }
@@ -232,6 +234,7 @@ struct LibraryView: View {
             }
             .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { r in if case .success(let u) = r { shelf.setFolder(u) } }
             .task { if shelf.hasFolder { await shelf.scan() } }
+            .modifier(GettingBook())
             .sheet(item: $renaming) { r in RenameSheet(what: r).carry(m, p) }
             .fullScreenCover(item: $reading) { b in BookReader(book: b).carry(m, p) }
         }
@@ -263,7 +266,7 @@ struct LibraryView: View {
     private var booksPage: some View {
         ScrollView {
             if sort == "author" {
-                LazyVGrid(columns: Self.columns, spacing: 18) {
+                LazyVGrid(columns: list ? [GridItem(.flexible())] : Self.columns, spacing: list ? 0 : 18) {
                     ForEach(shelf.byAuthor, id: \.name) { g in
                         Section { ForEach(g.books) { tile($0) } } header: { Text(g.name.isEmpty ? "Other books" : g.name).font(.system(size: 17, weight: .bold)).foregroundStyle(p.ink).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8) }
                     }
@@ -282,13 +285,14 @@ struct LibraryView: View {
         .scrollContentBackground(.hidden).listStyle(.plain).navRoom()
     }
     private static let columns = [GridItem(.adaptive(minimum: 104, maximum: 150), spacing: 14, alignment: .top)]
-    private func grid(_ list: [Book]) -> some View {
-        LazyVGrid(columns: Self.columns, spacing: 18) { ForEach(list) { tile($0) } }.padding(16).padding(.bottom, NavBar.room + 20)
+    private func grid(_ books: [Book]) -> some View {
+        LazyVGrid(columns: list ? [GridItem(.flexible())] : Self.columns, spacing: list ? 0 : 18) { ForEach(books) { tile($0) } }.padding(16).padding(.bottom, NavBar.room + 20)
     }
     private func tile(_ b: Book) -> some View {
-        Button { reading = b } label: { BookTile(book: b) }.buttonStyle(.plain)
+        Button { reading = b } label: { if list { BookRow(book: b) } else { BookTile(book: b) } }.buttonStyle(.plain)
             .contextMenu {
                 Button { reading = b } label: { Label("Read", systemImage: "book") }
+                Button { BookShare.shared.share(b) } label: { Label("Share book", systemImage: "square.and.arrow.up") }
                 Button { renaming = .book(b) } label: { Label("Rename book or author", systemImage: "pencil") }
             }
     }
@@ -302,38 +306,71 @@ struct AuthorPage<G: View>: View {
     }
 }
 
+/// A book's cover, or its name on a colour until there is one.
+struct BookCover: View {
+    @Environment(AppModel.self) private var m
+    @Environment(\.palette) private var p
+    let book: Book; let words: Bool
+    @State private var img: UIImage? = nil
+    var body: some View {
+        let pct = words ? m.rpos[book.key]?["pct"] as? Double : nil
+        ZStack {
+            if let img { Color.clear.overlay { Image(uiImage: img).resizable().scaledToFill() } }       // an odd-shaped cover is cropped, not wider
+            else {
+                LinearGradient(colors: [Color(hue: book.hue, saturation: 0.35, brightness: 0.55), Color(hue: book.hue, saturation: 0.45, brightness: 0.35)], startPoint: .top, endPoint: .bottom)
+                if words { VStack(spacing: 6) {
+                    Text(book.title).font(.system(size: 13, weight: .semibold, design: .serif)).multilineTextAlignment(.center).lineLimit(5)
+                    if !book.author.isEmpty { Text(book.author).font(.system(size: 10)).opacity(0.8).lineLimit(2).multilineTextAlignment(.center) }
+                }.foregroundStyle(.white).padding(8) }
+            }
+        }
+        .aspectRatio(2 / 3, contentMode: .fit).frame(maxWidth: .infinity)
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .overlay(alignment: .bottom) {
+            if let pct, pct > 0 {
+                GeometryReader { g in Rectangle().fill(p.accent).frame(width: g.size.width * min(1, pct), height: 3) }.frame(height: 3)
+            }
+        }
+        .overlay(alignment: .topTrailing) { if words && book.kind == "pdf" { Text("PDF").font(.system(size: 9, weight: .bold)).padding(.horizontal, 5).padding(.vertical, 2).background(Capsule().fill(.black.opacity(0.55))).foregroundStyle(.white).padding(5) } }
+        .task(id: book.id) { img = Shelf.shared.cachedCover(book); if img == nil { img = await Shelf.shared.cover(book, model: m) } }
+    }
+}
+
+/// A book as one line of the list.
+struct BookRow: View {
+    @Environment(AppModel.self) private var m
+    @Environment(\.palette) private var p
+    let book: Book
+    var body: some View {
+        let pct = m.rpos[book.key]?["pct"] as? Double
+        HStack(spacing: 12) {
+            BookCover(book: book, words: false).frame(width: 38, height: 57)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(book.title).font(.system(size: 15.5, weight: .medium)).foregroundStyle(p.ink).lineLimit(2).multilineTextAlignment(.leading)
+                if !book.author.isEmpty { Text(book.author).font(.system(size: 13)).foregroundStyle(p.muted).lineLimit(1) }
+            }
+            Spacer(minLength: 8)
+            if book.kind == "pdf" { Text("PDF").font(.system(size: 10, weight: .bold)).foregroundStyle(p.muted) }
+            if let pct { Text(pct > 0.995 ? "Finished" : "\(Int(pct * 100))%").font(.system(size: 13).monospacedDigit()).foregroundStyle(p.muted) }
+        }
+        .padding(.vertical, 8).contentShape(Rectangle())
+        .overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 0.5).padding(.leading, 50) }
+    }
+}
+
 struct BookTile: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
     let book: Book
-    @State private var img: UIImage? = nil
     var body: some View {
         let pct = m.rpos[book.key]?["pct"] as? Double
         VStack(alignment: .leading, spacing: 5) {
-            ZStack {
-                if let img { Color.clear.overlay { Image(uiImage: img).resizable().scaledToFill() } }       // an odd-shaped cover is cropped, not wider
-                else {
-                    LinearGradient(colors: [Color(hue: book.hue, saturation: 0.35, brightness: 0.55), Color(hue: book.hue, saturation: 0.45, brightness: 0.35)], startPoint: .top, endPoint: .bottom)
-                    VStack(spacing: 6) {
-                        Text(book.title).font(.system(size: 13, weight: .semibold, design: .serif)).multilineTextAlignment(.center).lineLimit(5)
-                        if !book.author.isEmpty { Text(book.author).font(.system(size: 10)).opacity(0.8).lineLimit(2).multilineTextAlignment(.center) }
-                    }.foregroundStyle(.white).padding(8)
-                }
-            }
-            .aspectRatio(2 / 3, contentMode: .fit).frame(maxWidth: .infinity)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay(alignment: .bottom) {
-                if let pct, pct > 0 {
-                    GeometryReader { g in Rectangle().fill(p.accent).frame(width: g.size.width * min(1, pct), height: 3) }.frame(height: 3)
-                }
-            }
-            .overlay(alignment: .topTrailing) { if book.kind == "pdf" { Text("PDF").font(.system(size: 9, weight: .bold)).padding(.horizontal, 5).padding(.vertical, 2).background(Capsule().fill(.black.opacity(0.55))).foregroundStyle(.white).padding(5) } }
+            BookCover(book: book, words: true)
             .shadow(color: .black.opacity(0.18), radius: 4, y: 2)
             Text(book.title).font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.ink).lineLimit(2)
             Text([book.author, pct.map { $0 > 0.995 ? "Finished" : "\(Int($0 * 100))%" } ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
                 .font(.system(size: 11)).foregroundStyle(p.muted).lineLimit(1)
         }
-        .task(id: book.id) { img = Shelf.shared.cachedCover(book); if img == nil { img = await Shelf.shared.cover(book, model: m) } }
     }
 }
 
@@ -418,6 +455,7 @@ struct BookReader: View {
                 Text(book.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                 if !book.author.isEmpty { Text(book.author).font(.system(size: 11)).foregroundStyle(p.muted).lineLimit(1) }
             }.frame(maxWidth: .infinity)
+            if epub != nil || src is PDFSource { Button { BookShare.shared.share(book) } label: { Image(systemName: "square.and.arrow.up").frame(width: 36, height: 36) }.accessibilityLabel("Share book") }
             if epub != nil || src is PDFSource { Button { showContents = true } label: { Image(systemName: "list.bullet").frame(width: 36, height: 36) } }
             if epub != nil { Button { showType = true } label: { Text("Aa").font(.system(size: 15, weight: .medium)).frame(width: 36, height: 36) } }
         }

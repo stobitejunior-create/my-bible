@@ -29,6 +29,9 @@ struct ReaderView: View {
     @State private var turnDir = 1
     @State private var flash: Int? = nil
     @State private var scrollTo: Int? = nil
+    @State private var tapTask: Task<Void, Never>?
+    @State private var said: String? = nil           // a few words shown for a moment after a double tap
+    @State private var sayTask: Task<Void, Never>?
 
     enum Sheet: Identifiable { case verse(Int), books, versions, settings, search, menu, marks, bookmarks, history, sync, strongs(String, String), image(String, String), icloud, slides
         var id: String { "\(self)" } }
@@ -51,6 +54,10 @@ struct ReaderView: View {
                 ListenBar(speaker: speaker).padding(.bottom, hideNav ? 0 : NavBar.room).transition(.move(edge: .bottom).combined(with: .opacity))
             } else if auto.on {
                 AutoBar(auto: auto).padding(.bottom, hideNav ? 0 : NavBar.room).transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if let said {
+                Text(said).font(.system(size: 14, weight: .semibold)).foregroundStyle(p.ink).padding(.horizontal, 18).frame(height: 38).glass(p, tint: p.card.opacity(0.5))
+                    .frame(maxHeight: .infinity, alignment: .top).padding(.top, 14).transition(.opacity.combined(with: .move(edge: .top))).allowsHitTesting(false)
             }
             if m.fullScreen && showExit {
                 Button { withAnimation(.snappy) { m.fullScreen = false; showExit = false } } label: {
@@ -264,6 +271,7 @@ struct ReaderView: View {
             .scrollDisabled(holding)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in onScroll(y) }
             .simultaneousGesture(swipe)
+            .onTapGesture(count: 2) { toggleGod(at: nil) }       // beside or below the verses
             .onAppear { if let v = scrollTo { proxy.scrollTo(row(v), anchor: .center); flashVerse(v); scrollTo = nil } }
             .onChange(of: scrollTo) { _, v in if let v { withAnimation { proxy.scrollTo(row(v), anchor: .center) }; flashVerse(v); scrollTo = nil } }
             .onChange(of: speaker.verse) { _, v in if let v { withAnimation(.easeInOut(duration: 0.5)) { proxy.scrollTo(row(v), anchor: UnitPoint(x: 0.5, y: 0.35)) } } }
@@ -274,7 +282,24 @@ struct ReaderView: View {
     private func tap(_ v: Int) {
         if holding || Date().timeIntervalSince(pressedAt) < 0.4 { return }
         if wordMenu != nil || wordSel != nil { withAnimation(.snappy) { wordMenu = nil; wordSel = nil }; return }
-        withAnimation(.snappy(duration: 0.22)) { if selected.contains(v) { selected.remove(v) } else { selected.insert(v) } }
+        // the first tap waits a moment, in case it is a double tap; once a verse is picked the rest are picked at once
+        if let t = tapTask { t.cancel(); tapTask = nil; toggleGod(at: v); return }
+        if selected.isEmpty { tapTask = Task { @MainActor in try? await Task.sleep(for: .milliseconds(260)); if !Task.isCancelled { tapTask = nil; pick(v) } } } else { pick(v) }
+    }
+    private func pick(_ v: Int) { withAnimation(.snappy(duration: 0.22)) { if selected.contains(v) { selected.remove(v) } else { selected.insert(v) } } }
+    /// Double tap: God's words only, or the whole chapter again, staying at the verse you tapped.
+    private func toggleGod(at v: Int?) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        guard m.ver.marked else { say("God’s words aren’t marked in the \(m.ver.abbr)"); return }
+        wordMenu = nil; wordSel = nil; selected = []
+        m.godOnly.toggle(); say(m.godOnly ? "God’s words only" : "Whole chapter")
+        guard let v else { return }
+        let near = m.godOnly ? Bible.chapter(m.version, m.book, m.chapter).enumerated().filter { VerseText.hasGod($0.element) }.map { $0.offset + 1 }.min { abs($0 - v) < abs($1 - v) } : v
+        if let near { Task { @MainActor in try? await Task.sleep(for: .milliseconds(60)); scrollTo = near } }
+    }
+    private func say(_ s: String) {
+        sayTask?.cancel(); withAnimation(.snappy) { said = s }
+        sayTask = Task { @MainActor in try? await Task.sleep(for: .seconds(1.4)); if !Task.isCancelled { withAnimation(.easeOut(duration: 0.4)) { said = nil } } }
     }
     /// The chapter as paragraphs.
     private func flow(_ st: VerseText.Style) -> [[(i: Int, raw: String, text: AttributedString)]] {
@@ -423,8 +448,8 @@ struct HighlightBar: View {
             HStack(spacing: 6) {
                 Text(HighlightBar.ref(m.book, m.chapter, verses)).font(.system(size: 13, weight: .semibold)).foregroundStyle(p.muted).lineLimit(1)
                 Spacer()
-                Button { UIPasteboard.general.string = passage; copied = true } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 14)).frame(width: 34, height: 30) }
-                ShareLink(item: passage) { Image(systemName: "square.and.arrow.up").font(.system(size: 14)).frame(width: 34, height: 30) }
+                Button { passage.copy(); copied = true } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 14)).frame(width: 34, height: 30) }
+                ShareLink(item: passage.plain) { Image(systemName: "square.and.arrow.up").font(.system(size: 14)).frame(width: 34, height: 30) }
                 Button { more(verses[0]) } label: { Text("More").font(.system(size: 14, weight: .semibold)).padding(.horizontal, 14).frame(height: 30).background(Capsule().fill(p.accent)).foregroundStyle(.white) }
             }
             .foregroundStyle(p.ink)
@@ -446,9 +471,9 @@ struct HighlightBar: View {
         .padding(.horizontal, 12).padding(.bottom, 8)
         .onChange(of: verses) { copied = false }
     }
-    private var passage: String {
+    private var passage: Quote {
         let text = verses.map { v in (verses.count > 1 ? "\(v) " : "") + VerseText.plain(Bible.verse(m.version, m.book, m.chapter, v)) }.joined(separator: " ")
-        return "“\(text)” \(HighlightBar.ref(m.book, m.chapter, verses)) (\(m.ver.abbr))"
+        return Quote(ref: "\(HighlightBar.ref(m.book, m.chapter, verses)) (\(m.ver.abbr))", text: text)
     }
     /// "John 3:16–18, 20"
     static func ref(_ b: Int, _ c: Int, _ vs: [Int]) -> String {

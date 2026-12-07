@@ -206,13 +206,14 @@ struct WordBar: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
     let sel: WordSel; let close: () -> Void
+    @State private var copied = false
     var body: some View {
         let picked = m.pickedText(sel)
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Text("“\(picked)”").font(.system(size: 13, weight: .medium)).foregroundStyle(p.muted).lineLimit(1).truncationMode(.middle)
                 Spacer()
-                Button { UIPasteboard.general.string = picked } label: { Image(systemName: "doc.on.doc").font(.system(size: 14)).frame(width: 34, height: 30) }
+                Button { Quote(ref: "\(HighlightBar.ref(m.book, m.chapter, Array(sel.a.v...sel.b.v))) (\(m.ver.abbr))", text: picked).copy(); copied = true } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 14)).frame(width: 34, height: 30) }
                 Button(action: close) { Text("Done").font(.system(size: 14, weight: .semibold)).padding(.horizontal, 14).frame(height: 30).background(Capsule().fill(p.accent)).foregroundStyle(.white) }
             }.foregroundStyle(p.ink)
             Text("\(HighlightBar.ref(m.book, m.chapter, Array(sel.a.v...sel.b.v))) · drag the handles to take in more").font(.system(size: 11.5)).foregroundStyle(p.faint)
@@ -225,7 +226,7 @@ struct WordBar: View {
                 }.accessibilityLabel("Take the highlight off these words")
             }
         }
-        .padding(16).frame(maxWidth: 420)
+        .padding(16).frame(maxWidth: 420).onChange(of: sel) { copied = false }
         .glass(p, RoundedRectangle(cornerRadius: 30, style: .continuous), tint: p.card.opacity(0.45))
         .padding(.horizontal, 12).padding(.bottom, 8)
     }

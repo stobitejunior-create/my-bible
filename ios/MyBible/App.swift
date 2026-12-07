@@ -9,16 +9,25 @@ struct MyBibleApp: App {
     @Environment(\.scenePhase) private var phase
     var body: some Scene {
         WindowGroup { Root().environment(model) }
-            .onChange(of: phase) { _, p in if p == .active { Task { await model.syncNow(); await model.cloudSync() } } else if p == .background { Task { await model.cloudSync() } } }
+            .onChange(of: phase) { _, p in if p == .active { model.remind(); Task { await model.syncNow(); await model.cloudSync() } } else if p == .background { Task { await model.cloudSync() } } }
     }
 }
 
 struct Root: View {
     @Environment(AppModel.self) private var m
     @Environment(\.colorScheme) private var scheme
+    @State private var opened: Set<AppTab> = [.bible]     // a tab is made the first time you open it, then kept as you left it
     var body: some View {
         let p = Palette.of(m.theme, scheme)
-        ReaderView()
+        ZStack {
+            ReaderView().modifier(TabPage(on: m.tab == .bible))
+            if opened.contains(.library) { LibraryView().modifier(TabPage(on: m.tab == .library)) }
+            if opened.contains(.shuffle) { ShuffleView().modifier(TabPage(on: m.tab == .shuffle)) }
+            if opened.contains(.shepherd) { ShepherdView().modifier(TabPage(on: m.tab == .shepherd)) }
+            VStack { Spacer(); if m.tab != .bible || !m.navHidden { NavBar().transition(.move(edge: .bottom).combined(with: .opacity)) } }
+                .ignoresSafeArea(.keyboard)
+        }
+            .onChange(of: m.tab, initial: true) { _, t in opened.insert(t) }
             .environment(\.palette, p)
             .preferredColorScheme(m.theme == "auto" ? nil : (p.dark ? .dark : .light))
             .tint(p.accent)
@@ -26,3 +35,50 @@ struct Root: View {
             .task { while !Task.isCancelled { try? await Task.sleep(for: .seconds(60)); await m.syncNow(); await m.cloudSync() } }   // other devices' changes
     }
 }
+
+/// One tab's screen: kept in place but hidden and untouchable while another tab is up.
+struct TabPage: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View { content.opacity(on ? 1 : 0).allowsHitTesting(on).accessibilityHidden(!on) }
+}
+
+enum AppTab: String, CaseIterable {
+    case bible, library, shuffle, shepherd
+    var name: String { switch self { case .bible: "Bible"; case .library: "Library"; case .shuffle: "Shuffle"; case .shepherd: "Shepherding" } }
+    var icon: String { switch self { case .bible: "book"; case .library: "books.vertical"; case .shuffle: "shuffle"; case .shepherd: "person.2" } }
+}
+
+/// The floating bar at the bottom. In the Bible it slides away while you read down, like the top bar.
+struct NavBar: View {
+    @Environment(AppModel.self) private var m
+    @Environment(\.palette) private var p
+    @Namespace private var ns
+    static let room: CGFloat = 72      // space to leave under a page so the bar doesn't cover its end
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(AppTab.allCases, id: \.self) { t in
+                let on = m.tab == t
+                Button {
+                    if !on { UISelectionFeedbackGenerator().selectionChanged() }
+                    withAnimation(.snappy(duration: 0.25)) { m.tab = t }
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: t.icon).symbolVariant(on && t != .shuffle ? .fill : .none).font(.system(size: 18, weight: on ? .semibold : .regular)).frame(height: 22)
+                        Text(t.name).font(.system(size: 10.5, weight: on ? .semibold : .medium)).lineLimit(1).minimumScaleFactor(0.8)
+                    }
+                    .foregroundStyle(on ? p.accent : p.muted)
+                    .frame(maxWidth: .infinity).frame(height: 50)
+                    .background { if on { Capsule().fill(p.accent.opacity(p.dark ? 0.18 : 0.1)).matchedGeometryEffect(id: "on", in: ns) } }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(5).frame(maxWidth: 400)
+        .background(Capsule().fill(p.card.opacity(0.82))).background(Capsule().fill(.ultraThinMaterial))
+        .overlay(Capsule().stroke(p.line, lineWidth: 0.5))
+        .shadow(color: .black.opacity(p.dark ? 0.45 : 0.14), radius: 18, y: 6)
+        .padding(.horizontal, 18).padding(.bottom, 4)
+    }
+}
+extension View { func navRoom() -> some View { contentMargins(.bottom, NavBar.room + 12, for: .scrollContent) } }

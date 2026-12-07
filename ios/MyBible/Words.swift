@@ -1,5 +1,5 @@
 // Long-press a word: a small pop-up offers Strong's (when the word has a number) and Highlight. Highlight shows handles
-// you drag to take in more words, like Tecarta. Tapping a verse still opens the verse bar.
+// you drag to take in more words, across as many verses as you like, like Tecarta. Tapping a verse still opens the verse bar.
 // The words are drawn by WordRenderer, which also notes where each word is so presses and handles can find them.
 
 import SwiftUI
@@ -9,6 +9,21 @@ struct WordTag: TextAttribute { let i: Int }
 
 /// Where each word was drawn (in the verse text's own space). Filled in while drawing; not observed.
 final class WordBox { var rects: [Int: CGRect] = [:] }
+
+/// Where every verse's text is on the page, so a finger can be followed from one verse into the next. Not observed.
+final class WordMap {
+    private var places: [Int: (box: WordBox, frame: CGRect)] = [:]
+    func place(_ v: Int, _ box: WordBox, _ f: CGRect) { places[v] = (box, f) }
+    func remove(_ v: Int, _ box: WordBox) { if places[v]?.box === box { places[v] = nil } }
+    func frame(_ v: Int) -> CGRect? { places[v]?.frame }
+    func rect(_ s: WordSpot) -> CGRect? { places[s.v].flatMap { p in p.box.rects[s.w]?.offsetBy(dx: p.frame.minX, dy: p.frame.minY) } }
+    /// The word nearest a point on the page.
+    func spot(_ p: CGPoint) -> WordSpot? {
+        func gap(_ f: CGRect) -> CGFloat { max(0, f.minY - p.y, p.y - f.maxY) }
+        guard let (v, x) = places.filter({ !$0.value.box.rects.isEmpty }).min(by: { gap($0.value.frame) < gap($1.value.frame) }) else { return nil }
+        return VerseText.nearest(CGPoint(x: p.x - x.frame.minX, y: p.y - x.frame.minY), x.box.rects).map { WordSpot(v: v, w: $0) }
+    }
+}
 
 struct WordRenderer: TextRenderer {
     let box: WordBox
@@ -93,6 +108,25 @@ extension VerseText {
         }
         return out
     }
+    /// For each word on screen, which word of the whole verse it is. They differ only in "God's words only" (-1 = the "…").
+    static func fullIndex(_ raw: String, godOnly: Bool) -> [Int] {
+        let text = shown(raw), ws = words(text)
+        guard godOnly else { return Array(ws.indices) }
+        var god: [Bool] = []
+        for p in groups(raw).flatMap(\.pieces) where !p.title { god += Array(repeating: p.god, count: p.text.count) }
+        let chars = Array(text), lead = god.count - chars.count
+        var kept: [Int] = [], at = 0
+        for (k, r) in ws.enumerated() {
+            let n = text.distance(from: r.lowerBound, to: r.upperBound)
+            while at < chars.count, chars[at].isWhitespace { at += 1 }
+            if (at..<at + n).contains(where: { god[safe: $0 + lead] ?? false }) { kept.append(k) }
+            at += n
+        }
+        let st = Style(red: .clear, ink: .clear, faint: .clear, underline: .clear, showRed: false, strongs: false, godOnly: true)
+        let seen = String(body(raw, st).characters)
+        var next = kept.makeIterator()
+        return words(seen).map { seen[$0] == "…" ? -1 : next.next() ?? -1 }
+    }
     /// The word nearest a point, from where the words were drawn.
     static func nearest(_ p: CGPoint, _ rects: [Int: CGRect]) -> Int? {
         rects.min { a, b in score(p, a.value) < score(p, b.value) }?.key
@@ -111,6 +145,23 @@ extension AppModel {
         for i in idx where i < cols.count { cols[i] = color.isEmpty ? nil : color }
         setMark(b, c + 1, v, words: VerseText.wordMarks(text, words, cols))
     }
+    /// The words taken in by a selection in this chapter, verse by verse.
+    func picked(_ s: WordSel) -> [(v: Int, idx: [Int])] {
+        (s.a.v...s.b.v).compactMap { v in
+            let raw = Bible.verse(version, book, chapter, v)
+            if godOn && !VerseText.hasGod(raw) { return nil }
+            let map = VerseText.fullIndex(raw, godOnly: godOn)
+            guard let r = s.range(v, map.count) else { return nil }
+            return (v, map[r].filter { $0 >= 0 })
+        }
+    }
+    func pickedText(_ s: WordSel) -> String {
+        picked(s).map { p in
+            let t = VerseText.shown(Bible.verse(version, book, chapter, p.v)), ws = VerseText.words(t)
+            return p.idx.compactMap { i in ws[safe: i].map { String(t[$0]) } }.joined(separator: " ")
+        }.joined(separator: " ")
+    }
+    func colorPicked(_ s: WordSel, _ color: String) { for p in picked(s) { colorWords(book, chapter, p.v, Set(p.idx), color) } }
 }
 
 /// A long press that knows where the finger is, and follows it until it lifts.
@@ -124,8 +175,19 @@ struct WordPress: UIGestureRecognizerRepresentable {
     }
 }
 
-struct WordSel: Equatable { var v: Int; var lo: Int; var hi: Int }
-struct WordSpot: Equatable { var v: Int; var w: Int }
+/// A word on the page: the verse and the word's place in it.
+struct WordSpot: Equatable, Comparable { var v: Int; var w: Int
+    static func < (x: WordSpot, y: WordSpot) -> Bool { (x.v, x.w) < (y.v, y.w) }
+}
+/// The words from `a` to `b` (both included; `b` can be in a later verse).
+struct WordSel: Equatable { var a: WordSpot; var b: WordSpot
+    /// The part of verse `v`, which has `count` words, that is taken in.
+    func range(_ v: Int, _ count: Int) -> ClosedRange<Int>? {
+        guard v >= a.v, v <= b.v, count > 0 else { return nil }
+        let lo = v == a.v ? a.w : 0, hi = v == b.v ? min(b.w, count - 1) : count - 1
+        return lo <= hi ? lo...hi : nil
+    }
+}
 
 /// The bar under picked words: colours, take the colour off, copy, done.
 struct WordBar: View {
@@ -133,8 +195,7 @@ struct WordBar: View {
     @Environment(\.palette) private var p
     let sel: WordSel; let close: () -> Void
     var body: some View {
-        let text = VerseText.shown(Bible.verse(m.version, m.book, m.chapter, sel.v)), ws = VerseText.words(text)
-        let picked = ws.indices.contains(sel.lo) && ws.indices.contains(sel.hi) ? String(text[ws[sel.lo].lowerBound..<ws[sel.hi].upperBound]) : ""
+        let picked = m.pickedText(sel)
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Text("“\(picked)”").font(.system(size: 13, weight: .medium)).foregroundStyle(p.muted).lineLimit(1).truncationMode(.middle)
@@ -142,12 +203,12 @@ struct WordBar: View {
                 Button { UIPasteboard.general.string = picked } label: { Image(systemName: "doc.on.doc").font(.system(size: 14)).frame(width: 34, height: 30) }
                 Button(action: close) { Text("Done").font(.system(size: 14, weight: .semibold)).padding(.horizontal, 14).frame(height: 30).background(Capsule().fill(p.accent)).foregroundStyle(.white) }
             }.foregroundStyle(p.ink)
-            Text("Drag the handles to take in more words").font(.system(size: 11.5)).foregroundStyle(p.faint)
+            Text("\(HighlightBar.ref(m.book, m.chapter, Array(sel.a.v...sel.b.v))) · drag the handles to take in more").font(.system(size: 11.5)).foregroundStyle(p.faint)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 10) {
                 ForEach(Highlights.all) { h in
-                    Button { m.colorWords(m.book, m.chapter, sel.v, Set(sel.lo...sel.hi), h.id); close() } label: { Circle().fill(h.swatch).frame(width: 32, height: 32) }.accessibilityLabel(h.name)
+                    Button { m.colorPicked(sel, h.id); close() } label: { Circle().fill(h.swatch).frame(width: 32, height: 32) }.accessibilityLabel(h.name)
                 }
-                Button { m.colorWords(m.book, m.chapter, sel.v, Set(sel.lo...sel.hi), ""); close() } label: {
+                Button { m.colorPicked(sel, ""); close() } label: {
                     Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.muted).frame(width: 32, height: 32).background(Circle().fill(p.ink.opacity(0.07)))
                 }.accessibilityLabel("Take the highlight off these words")
             }

@@ -2,6 +2,7 @@
 // Saved on the device (Application Support/state.json, settings in UserDefaults) and, when you sign in to Sync,
 // kept the same as the Mac app and phone site through the same Stobite account and the same documents:
 //   m-<book>.<chapter>.<verse>  {b,c,v,color,note,t}   (book 0-based, chapter and verse 1-based)
+//   s-p-<id> / s-q-<id> / s-l-<id>  Shepherding: a person, a prayer request, a log entry (see Shepherd.swift)
 //   x-bookmarks {list:[{b,c,v,t}]}   x-history {list:[{b,c,t,d}]}  (history chapter 0-based)
 
 import SwiftUI
@@ -48,6 +49,13 @@ final class AppModel {
     var compare = UserDefaults.standard.string(forKey: "compare") ?? "" { didSet { save("compare", compare) } }
     var speechRate = UserDefaults.standard.object(forKey: "speechRate") as? Double ?? 1 { didSet { save("speechRate", speechRate) } }
 
+    // tabs
+    var tab = AppTab.bible
+    var navHidden = false               // the Bible hides the bottom bar while you read down
+    var jump: Spot? = nil               // another tab asks the Bible to open here (chapter 0-based; v 0 = the whole chapter)
+
+    /// Shepherding, by document id: people, prayer requests and log entries
+    var shep: [String: ShepDoc] = [:]
     var marks: [String: Mark] = [:]
     var bookmarks: [Spot] = []
     var bookmarksT: Double = 0          // when the bookmarks list last changed
@@ -119,7 +127,7 @@ final class AppModel {
             "marks": marks.mapValues { $0.dict },
             "bookmarks": bookmarks.map { ["b": $0.b, "c": $0.c, "v": $0.v, "t": $0.t] },
             "history": history.map { ["b": $0.b, "c": $0.c, "t": $0.t] },
-            "bookmarksT": bookmarksT, "tomb": tomb, "rpos": rpos,
+            "bookmarksT": bookmarksT, "tomb": tomb, "rpos": rpos, "shep": shep.mapValues(\.dict),
             "session": session ?? NSNull(), "outbox": outbox, "syncLast": syncLast, "syncAt": syncAt,
         ]
         if let d = try? JSONSerialization.data(withJSONObject: s) { try? d.write(to: stateURL, options: .atomic) }
@@ -131,6 +139,7 @@ final class AppModel {
         history = Self.spots(s["history"])
         bookmarksT = s["bookmarksT"] as? Double ?? 0
         tomb = s["tomb"] as? [String: Double] ?? [:]
+        for (k, v) in s["shep"] as? [String: [String: Any]] ?? [:] { shep[k] = ShepDoc(k, v) }
         rpos = s["rpos"] as? [String: [String: Any]] ?? [:]
         session = s["session"] as? [String: Any]
         outbox = s["outbox"] as? [String: [String: Any]] ?? [:]
@@ -217,6 +226,7 @@ final class AppModel {
         placeTask?.cancel()
         placeTask = Task { @MainActor in try? await Task.sleep(for: .seconds(3)); if !Task.isCancelled { self.put("r-" + key, d) } }
     }
+    @ObservationIgnored var remindTask: Task<Void, Never>?
     @ObservationIgnored private var placeTask: Task<Void, Never>?
     /// One synced document (for the covers the Mac shares as "cv-<key>").
     func doc(_ id: String) async -> [String: Any]? {
@@ -237,7 +247,7 @@ final class AppModel {
             let since = first ? "1970-01-01T00:00:00Z" : syncLast
             let enc = { (s: String) in s.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? s }
             while true {
-                let page = try await rest("GET", "bible_docs?select=id,data,deleted,updated_at&updated_at=gt.\(enc(since))&or=(id.like.m-*,id.like.x-*,id.like.r-*)&order=updated_at.asc&limit=1000&offset=\(off)") as? [[String: Any]] ?? []
+                let page = try await rest("GET", "bible_docs?select=id,data,deleted,updated_at&updated_at=gt.\(enc(since))&or=(id.like.m-*,id.like.x-*,id.like.r-*,id.like.s-*)&order=updated_at.asc&limit=1000&offset=\(off)") as? [[String: Any]] ?? []
                 rows += page; if page.count < 1000 { break }; off += 1000
             }
             if !UserDefaults.standard.bool(forKey: "rposPulled") {
@@ -253,6 +263,7 @@ final class AppModel {
                 // anything only on this device goes up too
                 let have = Set(rows.compactMap { $0["id"] as? String })
                 for (k, m) in marks where !have.contains(k) && outbox[k] == nil { outbox[k] = ["data": m.dict] }
+                for (k, d) in shep where !have.contains(k) && outbox[k] == nil { outbox[k] = ["data": d.dict] }
                 if !bookmarks.isEmpty && !have.contains("x-bookmarks") { outbox["x-bookmarks"] = ["data": ["list": bookmarks.map { ["b": $0.b, "c": $0.c, "v": $0.v, "t": $0.t] }]] }
             }
             apply(rows, first: first)
@@ -265,7 +276,7 @@ final class AppModel {
             for id in ids { outbox[id] = nil }
             syncAt = now
         } catch { syncError = error.localizedDescription }
-        persist()
+        remind(); persist()
     }
     private func apply(_ rows: [[String: Any]], first: Bool) {
         for r in rows {
@@ -275,6 +286,10 @@ final class AppModel {
                 if first, let mine = marks[id], (d == nil || mine.t > (Mark(d!)?.t ?? 0)) { outbox[id] = ["data": mine.dict]; continue }
                 marks[id] = d.flatMap { Mark($0) }
                 if marks[id] == nil { tomb[id] = now }
+            } else if id.hasPrefix("s-") {
+                if first, let mine = shep[id], d == nil || mine.t > ShepDoc.num(d!["t"]) { outbox[id] = ["data": mine.dict]; continue }
+                shep[id] = d.flatMap { ShepDoc(id, $0) }
+                if shep[id] == nil { tomb[id] = now } else { tomb[id] = nil }
             } else if id == "x-bookmarks" {
                 let theirs = Self.spots(d?["list"])
                 bookmarksT = now
@@ -336,7 +351,7 @@ final class AppModel {
         if let theirs, let j = try? JSONSerialization.jsonObject(with: theirs) as? [String: Any] { merge(j) }
         let doc: [String: Any] = [
             "app": "My Bible", "v": 1, "t": now,
-            "marks": marks.mapValues { $0.dict }, "tomb": tomb,
+            "marks": marks.mapValues { $0.dict }, "tomb": tomb, "shep": shep.mapValues(\.dict),
             "bookmarks": bookmarks.map { ["b": $0.b, "c": $0.c, "v": $0.v, "t": $0.t] }, "bookmarksT": bookmarksT,
             "history": history.prefix(100).map { ["b": $0.b, "c": $0.c, "t": $0.t] },
         ]
@@ -362,7 +377,15 @@ final class AppModel {
             guard let x = Mark(d) else { continue }
             if x.t > max(marks[k]?.t ?? 0, tomb[k] ?? 0) { marks[k] = x; tomb[k] = nil; put(k, x.dict); changed = true }
         }
-        for (k, t) in j["tomb"] as? [String: Double] ?? [:] where t > max(marks[k]?.t ?? 0, tomb[k] ?? 0) {
+        for (k, d) in j["shep"] as? [String: [String: Any]] ?? [:] {
+            guard let x = ShepDoc(k, d) else { continue }
+            if x.t > max(shep[k]?.t ?? 0, tomb[k] ?? 0) { shep[k] = x; tomb[k] = nil; put(k, x.dict); changed = true }
+        }
+        for (k, t) in j["tomb"] as? [String: Double] ?? [:] where k.hasPrefix("s-") && t > max(shep[k]?.t ?? 0, tomb[k] ?? 0) {
+            let had = shep[k] != nil; shep[k] = nil; tomb[k] = t
+            if had { put(k, nil); changed = true }
+        }
+        for (k, t) in j["tomb"] as? [String: Double] ?? [:] where !k.hasPrefix("s-") && t > max(marks[k]?.t ?? 0, tomb[k] ?? 0) {
             let had = marks[k] != nil; marks[k] = nil; tomb[k] = t
             if had { put(k, nil); changed = true }
         }

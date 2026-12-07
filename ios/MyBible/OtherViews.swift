@@ -116,15 +116,11 @@ struct MenuSheet: View {
                     }.listRowBackground(p.card)
                 }
                 Section {
-                    row("Library", "books.vertical", "\(Shelf.shared.books.count > 0 ? Shelf.shared.books.count.formatted() : "")") { go(.library) }
-                }
-                Section {
                     row("Highlights and notes", "highlighter", "\(m.marks.count)") { go(.marks) }
                     row("Bookmarks", "bookmark", "\(m.bookmarks.count)") { go(.bookmarks) }
                     row("History", "clock.arrow.circlepath", "") { go(.history) }
                 }
                 Section {
-                    row("Random verse or book", "dice", "") { go(.random) }
                     row("Full-screen verses", "play.rectangle", "") { go(.slides) }
                 }
                 Section {
@@ -133,7 +129,7 @@ struct MenuSheet: View {
                 Section {
                     row("iCloud Drive", "icloud", m.cloudOn ? "On" : "Off") { go(.icloud) }
                     row("Sync", "arrow.triangle.2.circlepath", m.syncOn ? "On" : "Off") { go(.sync) }
-                } footer: { Text("iCloud Drive keeps your highlights, notes and bookmarks the same on your iPhone and iPad. Sync also keeps them the same as the Mac app and the phone site.") }
+                } footer: { Text("iCloud Drive keeps your highlights, notes, bookmarks and Shepherding the same on your iPhone and iPad. Sync also keeps them the same as the Mac app and the phone site.") }
             }
             .scrollContentBackground(.hidden).background(p.side)
             .navigationTitle("My Bible").navigationBarTitleDisplayMode(.inline)
@@ -296,7 +292,7 @@ struct CloudView: View {
                         LabeledContent("Folder", value: m.cloudFolder)
                         LabeledContent("Saved", value: m.cloudAt > 0 ? Date(timeIntervalSince1970: m.cloudAt / 1000).formatted(.relative(presentation: .named)) : "Not yet")
                         if !m.cloudError.isEmpty { Text(m.cloudError).foregroundStyle(.red).font(.system(size: 13)) }
-                    } footer: { Text("Your highlights, notes and bookmarks are in “\(AppModel.cloudFile)” in this folder. Pick the same folder on your other iPhone or iPad.") }
+                    } footer: { Text("Your highlights, notes, bookmarks and Shepherding are in “\(AppModel.cloudFile)” in this folder. Pick the same folder on your other iPhone or iPad.") }
                     Section {
                         Button("Save now") { Task { await m.cloudSync() } }
                         Button("Pick another folder") { picking = true }
@@ -305,7 +301,7 @@ struct CloudView: View {
                 } else {
                     Section {
                         Button { picking = true } label: { Label("Choose an iCloud Drive folder", systemImage: "folder.badge.plus") }
-                    } footer: { Text("Pick (or make) a folder in iCloud Drive, such as “My Bible”. The app keeps your highlights, notes and bookmarks there, and your iPhone and iPad stay the same when they both use that folder.") }
+                    } footer: { Text("Pick (or make) a folder in iCloud Drive, such as “My Bible”. The app keeps your highlights, notes, bookmarks and Shepherding there, and your iPhone and iPad stay the same when they both use that folder.") }
                 }
             }
             .scrollContentBackground(.hidden).background(p.side)

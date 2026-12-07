@@ -168,7 +168,6 @@ struct PDFSource: BookSource { let d: Data; init(data: Data) { d = data }; func 
 struct LibraryView: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
-    @Environment(\.dismiss) private var dismiss
     @State private var shelf = Shelf.shared
     @State private var q = ""
     @State private var tab = "reading"
@@ -198,18 +197,20 @@ struct LibraryView: View {
             }
             .background(p.side)
             .searchable(text: $q, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Title or author")
-            .navigationTitle(shelf.hasFolder ? "Library" : "Library").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Library").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .principal) {
+                    VStack(spacing: 0) {
+                        Text("Library").font(.system(size: 16, weight: .semibold)).foregroundStyle(p.ink)
+                        if shelf.hasFolder { Text(shelf.scanning ? "Looking for new books…" : "\(shelf.books.count.formatted()) books").font(.system(size: 11)).foregroundStyle(p.muted) }
+                    }
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         if shelf.hasFolder { Button { Task { await shelf.scan() } } label: { Label("Look for new books", systemImage: "arrow.clockwise") } }
                         Button { picking = true } label: { Label(shelf.hasFolder ? "Choose another folder" : "Choose your books folder", systemImage: "folder") }
                     } label: { Image(systemName: shelf.scanning ? "hourglass" : "ellipsis.circle") }
                 }
-            }
-            .safeAreaInset(edge: .bottom) {
-                if shelf.hasFolder { Text("\(shelf.books.count.formatted()) books in \(shelf.folderName)\(shelf.scanning ? " · looking for new ones…" : "")").font(.system(size: 11.5)).foregroundStyle(p.faint).padding(6).frame(maxWidth: .infinity).background(p.side.opacity(0.9)) }
             }
             .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { r in if case .success(let u) = r { shelf.setFolder(u) } }
             .task { if shelf.hasFolder { await shelf.scan() } }
@@ -243,7 +244,7 @@ struct LibraryView: View {
                 HStack { Text(a).foregroundStyle(p.ink); Spacer(); Text("\(groups[a]?.count ?? 0)").foregroundStyle(p.muted) }
             }.listRowBackground(p.card)
         }
-        .scrollContentBackground(.hidden).listStyle(.plain)
+        .scrollContentBackground(.hidden).listStyle(.plain).navRoom()
     }
     private func grid(_ list: [Book]) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 104, maximum: 150), spacing: 14, alignment: .top)], spacing: 18) {
@@ -251,7 +252,7 @@ struct LibraryView: View {
                 Button { reading = b } label: { BookTile(book: b) }.buttonStyle(.plain)
             }
         }
-        .padding(16)
+        .padding(16).padding(.bottom, NavBar.room)
     }
 }
 
@@ -296,6 +297,7 @@ struct BookReader: View {
     @Environment(\.palette) private var p
     @Environment(\.dismiss) private var dismiss
     let book: Book
+    var random = false      // open at a chapter picked at random (your saved place is left alone)
     @State private var src: (any BookSource)? = nil
     @State private var epub: Epub? = nil
     @State private var failed = false
@@ -350,14 +352,16 @@ struct BookReader: View {
         Shelf.shared.noteCover(book, s)
         if let z = s as? PDFSource {
             src = z
-            let (i, _) = startFrac; index = i; jump = i
+            let n = random ? PDFDocument(data: z.d)?.pageCount ?? 1 : 1
+            let i = random ? Int.random(in: 0..<max(1, n)) : startFrac.0; index = i; jump = i
         } else if let e = Epub(s) {
-            let (i, f) = startFrac
+            let (i, f) = random ? (e.randomChapter(), 0) : startFrac
             index = min(max(0, i), e.spine.count - 1); frac = f; count = e.spine.count
             epub = e; src = s
         } else { failed = true }
     }
     private func save() {
+        if random { return }
         let n = max(1, epub?.spine.count ?? count)
         m.setPlace(book.key, ["i": index, "f": frac, "pct": min(1, (Double(index) + frac) / Double(n)), "title": book.title, "author": book.author, "fn": book.file, "k": book.kind == "pdf" ? "pdf" : "epub"])
     }
@@ -442,6 +446,13 @@ struct BookReader: View {
 // MARK: EPUB
 final class Epub {
     let src: any BookSource
+    /// A chapter at random, leaving out covers, contents, copyright pages and the like.
+    func randomChapter() -> Int {
+        let skip = #"^(cover|title( page)?|half.?title.*|table of contents|contents|copyright.*|dedication|acknowledge?ments?|about the authors?|other books.*|also by.*|references|index|bibliography|notes|endnotes)$"#
+        let good = toc.filter { $0.title.trimmingCharacters(in: .whitespaces).range(of: skip, options: [.regularExpression, .caseInsensitive]) == nil }.compactMap { spineIndex($0.href) }
+        let chapters = Set(good)
+        return chapters.randomElement() ?? Int.random(in: min(2, spine.count - 1)..<spine.count)
+    }
     let spine: [String]
     let toc: [(title: String, href: String, depth: Int)]
     init?(_ src: any BookSource) {

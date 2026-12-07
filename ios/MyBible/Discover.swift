@@ -1,4 +1,4 @@
-// Random verse, random book, and the full-screen slideshow of verses that change by themselves.
+// The Shuffle tab (a random chapter, book, verse, or chapter of your own books), and the full-screen slideshow of verses that change by themselves.
 
 import SwiftUI
 
@@ -20,80 +20,129 @@ enum Random {
     }
 }
 
-// MARK: random verse and book
-struct RandomSheet: View {
+// MARK: the Shuffle tab
+/// Let the app choose: a chapter, a whole book or a verse of the Bible, or a chapter from one of your own books.
+struct ShuffleView: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
-    @Environment(\.dismiss) private var dismiss
-    let open: (Int, Int, Int?) -> Void
-    var slides: () -> Void = {}
-    @State private var mode = 0                // 0 verse, 1 book
-    @State private var loved = false
-    @State private var pick: (Int, Int, Int) = (42, 2, 16)
-    @State private var book = 0
+    @AppStorage("shufMode") private var mode = "chapter"
+    @AppStorage("shufFrom") private var from = "all"       // all, ot, nt, or a book's number
+    @AppStorage("shufLoved") private var loved = false
+    @AppStorage("shufAuthor") private var author = ""      // "" = every author
+    @State private var spot: (b: Int, c: Int, v: Int) = (42, 2, 16)
+    @State private var own: Book? = nil
+    @State private var reading: Reading? = nil
     @State private var spinning = false
-    @State private var turn = 0
+    @State private var slides = false
+    @State private var shelf = Shelf.shared
+    struct Reading: Identifiable { let book: Book; let random: Bool; var id: String { book.key + "\(random)" } }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 18) {
-                    Picker("", selection: $mode) { Text("Random verse").tag(0); Text("Random book").tag(1) }.pickerStyle(.segmented)
-                    if mode == 0 { verseCard } else { bookCard }
-                    Button { slides() } label: { Label("Full-screen verses", systemImage: "play.rectangle").frame(maxWidth: .infinity) }.buttonStyle(PillStyle(p: p))
+                VStack(spacing: 16) {
+                    Picker("", selection: $mode) { Text("Chapter").tag("chapter"); Text("Book").tag("book"); Text("Verse").tag("verse"); Text("My books").tag("own") }.pickerStyle(.segmented).disabled(spinning)
+                    choice
+                    card
+                    Button { spin() } label: { Label("Shuffle", systemImage: "shuffle").font(.system(size: 17, weight: .semibold)).frame(maxWidth: .infinity).frame(height: 52).background(Capsule().fill(p.accent)).foregroundStyle(.white) }
+                        .buttonStyle(.plain).disabled(spinning || (mode == "own" && ownBooks.isEmpty)).opacity(mode == "own" && ownBooks.isEmpty ? 0.4 : 1)
+                    HStack(spacing: 10) { actions }.disabled(spinning)
+                    Button { slides = true } label: { Label("Full-screen verses", systemImage: "play.rectangle").frame(maxWidth: .infinity) }.buttonStyle(PillStyle(p: p)).padding(.top, 10)
                 }
                 .padding(20).frame(maxWidth: 560).frame(maxWidth: .infinity)
             }
-            .background(p.side)
-            .navigationTitle("Random").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .onAppear { pick = Random.verse(m.version, loved: loved); book = Int.random(in: 0..<66) }
+            .navRoom().background(p.side)
+            .navigationTitle("Shuffle").navigationBarTitleDisplayMode(.inline)
+            .onAppear { roll() }
+            .onChange(of: mode) { roll() }.onChange(of: from) { roll() }.onChange(of: loved) { roll() }.onChange(of: author) { roll() }
+            .fullScreenCover(item: $reading) { r in BookReader(book: r.book, random: r.random).carry(m, p) }
+            .fullScreenCover(isPresented: $slides) { SlideshowView { b, c, v in go(b, c, v ?? 0) }.carry(m, p) }
         }
         .tint(p.accent)
     }
 
-    private var verseCard: some View {
-        VStack(spacing: 16) {
-            Toggle("Only well-loved verses", isOn: $loved).font(.system(size: 14)).foregroundStyle(p.ink)
-            VStack(spacing: 12) {
-                Text(VerseText.plain(Bible.verse(m.version, pick.0, pick.1, pick.2))).font(Fonts.font(m.font, 21)).foregroundStyle(p.ink).multilineTextAlignment(.center).lineSpacing(5)
-                Text("\(Bible.ref(pick.0, pick.1, pick.2)) · \(m.ver.abbr)").font(.system(size: 13, weight: .semibold)).foregroundStyle(p.accent)
+    // where to choose from
+    @ViewBuilder private var choice: some View {
+        switch mode {
+        case "verse": Toggle("Only well-loved verses", isOn: $loved).font(.system(size: 15)).foregroundStyle(p.ink).padding(.horizontal, 4)
+        case "own":
+            let names = Set(shelf.books.map(\.author)).filter { !$0.isEmpty }.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+            if !shelf.books.isEmpty {
+                fromRow(author.isEmpty ? "All my books" : author) { Picker("From", selection: $author) { Text("All my books").tag(""); ForEach(names, id: \.self) { Text($0).tag($0) } } }
             }
-            .id("\(pick.0).\(pick.1).\(pick.2)").transition(.asymmetric(insertion: .scale(scale: 0.94).combined(with: .opacity), removal: .opacity))
-            .padding(22).frame(maxWidth: .infinity, minHeight: 200)
-            .background(RoundedRectangle(cornerRadius: 20).fill(p.card)).overlay(RoundedRectangle(cornerRadius: 20).stroke(p.line, lineWidth: 0.5))
-            HStack(spacing: 10) {
-                Button { withAnimation(.snappy) { pick = Random.verse(m.version, loved: loved) } } label: { Label("Another", systemImage: "dice").frame(maxWidth: .infinity) }.buttonStyle(PillStyle(p: p))
-                Button { open(pick.0, pick.1, pick.2) } label: { Label("Read it", systemImage: "book").frame(maxWidth: .infinity) }.buttonStyle(PillStyle(p: p, primary: true))
+        default:
+            fromRow(from == "ot" ? "Old Testament" : from == "nt" ? "New Testament" : Int(from).flatMap { mode == "chapter" ? Bible.names[safe: $0] : nil } ?? "Whole Bible") {
+                Picker("From", selection: $from) { Text("Whole Bible").tag("all"); Text("Old Testament").tag("ot"); Text("New Testament").tag("nt") }
+                if mode == "chapter" { Menu("One book") { Picker("Book", selection: $from) { ForEach(0..<66, id: \.self) { Text(Bible.names[$0]).tag("\($0)") } } } }
             }
         }
+    }
+    private func fromRow(_ now: String, @ViewBuilder _ menu: @escaping () -> some View) -> some View {
+        HStack {
+            Text("From").font(.system(size: 15)).foregroundStyle(p.ink)
+            Spacer()
+            Menu { menu() } label: { HStack(spacing: 5) { Text(now).lineLimit(1); Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold)) }.font(.system(size: 15, weight: .medium)).foregroundStyle(p.accent) }.disabled(spinning)
+        }.padding(.horizontal, 4).frame(minHeight: 31)
     }
 
-    private var bookCard: some View {
-        VStack(spacing: 16) {
-            VStack(spacing: 6) {
-                Text(Bible.isNT(book) ? "NEW TESTAMENT" : "OLD TESTAMENT").font(.system(size: 11, weight: .semibold)).tracking(1.2).foregroundStyle(p.faint)
-                Text(Bible.names[book]).font(Fonts.font(m.font, 38).weight(.medium)).foregroundStyle(p.ink).contentTransition(.numericText()).minimumScaleFactor(0.6).lineLimit(1)
-                Text("\(Bible.chapters(book)) \(Bible.chapters(book) == 1 ? "chapter" : "chapters")").font(.system(size: 13)).foregroundStyle(p.muted)
+    private var card: some View {
+        VStack(spacing: 8) {
+            if mode == "own" {
+                if let b = own { BookTile(book: b).frame(width: 130).id(b.key) }
+                else { Text(shelf.hasFolder ? "No books here yet." : "Choose your books folder in the Library first, then shuffle chapters from your own books here.").font(.system(size: 15)).foregroundStyle(p.muted).multilineTextAlignment(.center) }
+            } else if mode == "verse" {
+                Text(VerseText.plain(Bible.verse(m.version, spot.b, spot.c, spot.v))).font(Fonts.font(m.font, 21)).foregroundStyle(p.ink).multilineTextAlignment(.center).lineSpacing(5)
+                Text("\(Bible.ref(spot.b, spot.c, spot.v)) · \(m.ver.abbr)").font(.system(size: 13, weight: .semibold)).foregroundStyle(p.accent).padding(.top, 4)
+            } else {
+                Text(Bible.isNT(spot.b) ? "NEW TESTAMENT" : "OLD TESTAMENT").font(.system(size: 11, weight: .semibold)).tracking(1.2).foregroundStyle(p.faint)
+                Text(mode == "book" ? Bible.names[spot.b] : Bible.ref(spot.b, spot.c)).font(Fonts.font(m.font, 38).weight(.medium)).foregroundStyle(p.ink).contentTransition(.numericText()).minimumScaleFactor(0.5).lineLimit(1)
+                if mode == "book" { Text("\(Bible.chapters(spot.b)) \(Bible.chapters(spot.b) == 1 ? "chapter" : "chapters")").font(.system(size: 13)).foregroundStyle(p.muted) }
+                else { Text(VerseText.plain(Bible.verse(m.version, spot.b, spot.c, 1))).font(Fonts.font(m.font, 15)).foregroundStyle(p.muted).multilineTextAlignment(.center).lineLimit(2).padding(.top, 2) }
             }
-            .padding(26).frame(maxWidth: .infinity, minHeight: 180)
-            .background(RoundedRectangle(cornerRadius: 20).fill(p.card)).overlay(RoundedRectangle(cornerRadius: 20).stroke(p.line, lineWidth: 0.5))
-            Button { spin() } label: { Label(spinning ? "Choosing…" : "Pick a book", systemImage: "shuffle").frame(maxWidth: .infinity) }.buttonStyle(PillStyle(p: p)).disabled(spinning)
-            HStack(spacing: 10) {
-                Button { open(book, 0, nil) } label: { Text("Read chapter 1").frame(maxWidth: .infinity) }.buttonStyle(PillStyle(p: p, primary: true))
-                Button { open(book, Int.random(in: 0..<Bible.chapters(book)), nil) } label: { Text("A random chapter").frame(maxWidth: .infinity) }.buttonStyle(PillStyle(p: p, primary: true))
-            }.disabled(spinning)
+        }
+        .padding(22).frame(maxWidth: .infinity, minHeight: 230)
+        .background(RoundedRectangle(cornerRadius: 22).fill(p.card)).overlay(RoundedRectangle(cornerRadius: 22).stroke(p.line, lineWidth: 0.5))
+    }
+    @ViewBuilder private var actions: some View {
+        switch mode {
+        case "book":
+            act("Read chapter 1") { go(spot.b, 0, 0) }
+            act("A random chapter") { go(spot.b, Int.random(in: 0..<Bible.chapters(spot.b)), 0) }
+        case "own":
+            if let b = own {
+                act(b.kind == "pdf" ? "A random page" : "A random chapter") { reading = Reading(book: b, random: true) }
+                act("Open the book") { reading = Reading(book: b, random: false) }
+            }
+        case "verse": act("Read it in the Bible") { go(spot.b, spot.c, spot.v) }
+        default: act("Read this chapter") { go(spot.b, spot.c, 0) }
         }
     }
-    /// Flick through the books, slowing down, and land on one.
+    private func act(_ t: String, _ f: @escaping () -> Void) -> some View { Button(action: f) { Text(t).frame(maxWidth: .infinity) }.buttonStyle(PillStyle(p: p)) }
+    private func go(_ b: Int, _ c: Int, _ v: Int) { withAnimation(.snappy(duration: 0.25)) { m.tab = .bible }; m.jump = Spot(b: b, c: c, v: v, t: m.now) }
+
+    private var ownBooks: [Book] { let l = shelf.books.filter { $0.author == author }; return author.isEmpty || l.isEmpty ? shelf.books : l }
+    private func roll() {
+        switch mode {
+        case "own": own = ownBooks.randomElement()
+        case "verse": let r = Random.verse(m.version, loved: loved); spot = (r.0, r.1, r.2)
+        default:
+            let books = from == "ot" ? 0..<39 : from == "nt" ? 39..<66 : 0..<66
+            if mode == "book" { spot = (books.randomElement()!, 0, 1) }
+            else if let b = Int(from), b < 66 { spot = (b, Int.random(in: 0..<Bible.chapters(b)), 1) }
+            else { // every chapter has the same chance
+                let all = books.flatMap { b in (0..<Bible.chapters(b)).map { (b, $0) } }, r = all.randomElement()!
+                spot = (r.0, r.1, 1)
+            }
+        }
+    }
+    /// Flick through, slowing down, and land on one.
     private func spin() {
         spinning = true
-        let final = Int.random(in: 0..<66)
-        Task {
-            let steps = 16
+        Task { @MainActor in
+            let steps = mode == "verse" ? 1 : 14
             for i in 0..<steps {
-                try? await Task.sleep(for: .milliseconds(40 + i * i * 2))
-                withAnimation(.snappy(duration: 0.12)) { book = i == steps - 1 ? final : Int.random(in: 0..<66) }
+                if steps > 1 { try? await Task.sleep(for: .milliseconds(35 + i * i * 2)) }
+                withAnimation(.snappy(duration: steps == 1 ? 0.3 : 0.12)) { roll() }
             }
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             spinning = false

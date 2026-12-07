@@ -10,9 +10,12 @@ struct ReaderView: View {
     @State private var selected: Set<Int> = []        // verses picked (the highlight bar is open while any are)
     @State private var speaker = Speaker()
     @State private var slides = false
-    @State private var library = false
     @State private var wordMenu: WordSpot? = nil     // long-pressed word with its little pop-up
     @State private var wordSel: WordSel? = nil       // words picked for highlighting (handles showing)
+    @State private var map = WordMap()
+    @State private var anchor: (s: WordSpot, at: CGPoint, moved: Bool)? = nil   // the word first held
+    @State private var grab: CGSize? = nil           // from the finger to the word the handle is on
+    @GestureState private var dragging = false
     @State private var pressedAt = Date.distantPast
     @State private var holding = false               // a finger is picking words: the page must not scroll or turn
     @State private var showExit = false
@@ -26,7 +29,7 @@ struct ReaderView: View {
     @State private var flash: Int? = nil
     @State private var scrollTo: Int? = nil
 
-    enum Sheet: Identifiable { case verse(Int), books, versions, settings, search, menu, marks, bookmarks, history, sync, strongs(String, String), image(String, String), icloud, random, slides, library
+    enum Sheet: Identifiable { case verse(Int), books, versions, settings, search, menu, marks, bookmarks, history, sync, strongs(String, String), image(String, String), icloud, slides
         var id: String { "\(self)" } }
 
     var body: some View {
@@ -37,12 +40,14 @@ struct ReaderView: View {
                 .transition(.asymmetric(insertion: .move(edge: turnDir > 0 ? .trailing : .leading), removal: .move(edge: turnDir > 0 ? .leading : .trailing)))
                 .offset(x: dragX)
             if let ws = wordSel {
-                WordBar(sel: ws, close: { withAnimation(.snappy) { wordSel = nil } }).transition(.move(edge: .bottom).combined(with: .opacity))
+                if !holding {    // out of the way while a finger is picking words
+                    WordBar(sel: ws, close: { withAnimation(.snappy) { wordSel = nil } }).transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             } else if !selected.isEmpty {
                 HighlightBar(verses: selected.sorted(), close: { withAnimation(.snappy) { selected = [] } }, more: { v in sheet = .verse(v); selected = [] })
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             } else if speaker.on {
-                ListenBar(speaker: speaker).transition(.move(edge: .bottom).combined(with: .opacity))
+                ListenBar(speaker: speaker).padding(.bottom, hideNav ? 0 : NavBar.room).transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if m.fullScreen && showExit {
                 Button { withAnimation(.snappy) { m.fullScreen = false; showExit = false } } label: {
@@ -55,11 +60,16 @@ struct ReaderView: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) { if !barHidden && !m.fullScreen { topBar.transition(.move(edge: .top).combined(with: .opacity)) } }
         .animation(.snappy(duration: 0.25), value: barHidden)
+        .animation(.snappy(duration: 0.25), value: holding)
         .animation(.snappy(duration: 0.25), value: m.fullScreen)
         .animation(.snappy(duration: 0.25), value: speaker.on)
-        .statusBarHidden(m.fullScreen)
-        .persistentSystemOverlays(m.fullScreen ? .hidden : .automatic)
-        .fullScreenCover(isPresented: $library) { LibraryView().environment(m).environment(\.palette, p) }
+        .statusBarHidden(m.fullScreen && m.tab == .bible)
+        .persistentSystemOverlays(m.fullScreen && m.tab == .bible ? .hidden : .automatic)
+        .onChange(of: hideNav, initial: true) { _, h in withAnimation(.snappy(duration: 0.25)) { m.navHidden = h } }
+        .onChange(of: m.jump) { _, j in if let j { m.jump = nil; open(j.b, j.c, verse: j.v > 0 ? j.v : nil) } }
+        .onChange(of: m.tab) { _, t in if t == .bible { barHidden = false } else { selected = []; wordMenu = nil; wordSel = nil } }
+        .onChange(of: m.fontSize) { wordMenu = nil; wordSel = nil }
+        .onChange(of: dragging) { _, d in holding = d; if !d { grab = nil; pressedAt = Date() } }
         .fullScreenCover(isPresented: $slides) { SlideshowView { b, c, v in open(b, c, verse: v) }.environment(m) }
         .sheet(item: $sheet) { s in sheetView(s).environment(\.palette, p).preferredColorScheme(p.dark ? .dark : .light) }
         .onChange(of: m.book) { selected = []; wordMenu = nil; wordSel = nil; holding = false }
@@ -72,6 +82,8 @@ struct ReaderView: View {
         } }
     }
 
+    private var hideNav: Bool { barHidden || m.fullScreen || wordSel != nil || !selected.isEmpty }
+
     private func listen(from: Int = 1) {
         let verses = Bible.chapter(m.version, m.book, m.chapter).enumerated().map { ($0.offset + 1, VerseText.plain($0.element)) }
         speaker.play(verses, from: from, rate: m.speechRate)
@@ -81,14 +93,72 @@ struct ReaderView: View {
         guard m.ver.strongs, !m.godOn else { return [] }
         return VerseText.wordStrongs(Bible.verse(m.version, m.book, m.chapter, v))[safe: w] ?? []
     }
-    private func pressWord(_ v: Int, _ w: Int) {
-        pressedAt = Date()
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        withAnimation(.snappy(duration: 0.2)) {
-            selected = []
-            if strongsFor(v, w).isEmpty { wordMenu = nil; wordSel = WordSel(v: v, lo: w, hi: w) }
-            else { wordSel = nil; wordMenu = WordSpot(v: v, w: w) }
+    /// Hold a word, then lift for the pop-up, or slide on to take in more words (into other verses too).
+    private func press(_ v: Int, _ state: UIGestureRecognizer.State, _ local: CGPoint) {
+        guard let f = map.frame(v) else { return }
+        let pt = CGPoint(x: local.x + f.minX, y: local.y + f.minY)
+        switch state {
+        case .began:
+            guard let s = map.spot(pt) else { return }
+            anchor = (s, pt, false); holding = true
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            withAnimation(.snappy(duration: 0.2)) {
+                selected = []
+                if strongsFor(s.v, s.w).isEmpty { wordMenu = nil; wordSel = WordSel(a: s, b: s) } else { wordSel = nil; wordMenu = s }
+            }
+        case .changed:
+            guard let a = anchor, a.moved || hypot(pt.x - a.at.x, pt.y - a.at.y) > 12, let s = map.spot(pt) else { return }
+            if !a.moved { if s == a.s { return }; anchor?.moved = true }
+            select(min(a.s, s), max(a.s, s))
+        case .ended, .cancelled, .failed:
+            if anchor != nil { anchor = nil; holding = false; pressedAt = Date() }
+        default: break
         }
+    }
+    private func select(_ a: WordSpot, _ b: WordSpot) {
+        let ns = WordSel(a: a, b: b)
+        if wordSel != ns { wordMenu = nil; wordSel = ns; UISelectionFeedbackGenerator().selectionChanged() }
+    }
+    /// The Strong's / Highlight pop-up and the handles. They sit over the whole chapter, so a handle can go from verse to verse.
+    private var wordOverlay: some View {
+        GeometryReader { g in
+            if let w = wordMenu, let r = map.rect(w) {
+                HStack(spacing: 0) {
+                    Button { openStrongs(w.v, w.w) } label: { Label("Strong’s", systemImage: "character.book.closed").padding(.horizontal, 14).frame(height: 38) }
+                    Rectangle().fill(.white.opacity(0.25)).frame(width: 0.5, height: 22)
+                    Button { withAnimation(.snappy) { wordMenu = nil; wordSel = WordSel(a: w, b: w) } } label: { Label("Highlight", systemImage: "highlighter").padding(.horizontal, 14).frame(height: 38) }
+                }
+                .font(.system(size: 14, weight: .semibold)).labelStyle(.titleAndIcon).foregroundStyle(.white)
+                .background(Capsule().fill(Color(white: 0.14)).shadow(color: .black.opacity(0.3), radius: 10, y: 4))
+                .fixedSize()
+                .position(x: min(max(r.midX, 122), max(122, g.size.width - 122)), y: r.minY - 26)
+                .transition(.scale(scale: 0.8).combined(with: .opacity))
+            }
+            if let s = wordSel, let a = map.rect(s.a), let b = map.rect(s.b) {
+                handle(top: true).highPriorityGesture(drag(start: true)).position(x: a.minX - 1, y: a.midY - 6)
+                handle(top: false).highPriorityGesture(drag(start: false)).position(x: b.maxX + 1, y: b.midY + 6)
+            }
+        }
+    }
+    private func handle(top: Bool) -> some View {
+        let h = m.fontSize * 1.3
+        return VStack(spacing: 0) {
+            if top { Circle().fill(p.accent).frame(width: 12, height: 12) }
+            Capsule().fill(p.accent).frame(width: 2.5, height: h)
+            if !top { Circle().fill(p.accent).frame(width: 12, height: 12) }
+        }
+        .frame(width: 40, height: h + 36).contentShape(Rectangle())
+    }
+    private func drag(start: Bool) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .named("chapter"))
+            .updating($dragging) { _, d, _ in d = true }
+            .onChanged { g in
+                guard let s = wordSel else { return }
+                if grab == nil, let r = map.rect(start ? s.a : s.b) { grab = CGSize(width: (start ? r.minX + 2 : r.maxX - 2) - g.startLocation.x, height: r.midY - g.startLocation.y) }
+                let o = grab ?? .zero
+                guard let w = map.spot(CGPoint(x: g.location.x + o.width, y: g.location.y + o.height)) else { return }
+                if start { select(min(w, s.b), s.b) } else { select(s.a, max(w, s.a)) }
+            }
     }
     private func openStrongs(_ v: Int, _ w: Int) {
         let ids = strongsFor(v, w)
@@ -152,22 +222,12 @@ struct ReaderView: View {
                         let mk = m.mark(m.book, m.chapter, i + 1)
                         let body = VerseText.body(s, style)
                         let second = cmp.flatMap { c in cmpVerses[safe: i].map { VerseText.body($0, cmpStyle) } }
-                        let shownText = String(body.characters)
-                        let fills = Dictionary(uniqueKeysWithValues: VerseText.wordColors(shownText, VerseText.words(shownText), mk?.words ?? []).enumerated().compactMap { k, c in c.flatMap { Highlights.of($0)?.fill(p) }.map { (k, $0) } })
-                        VerseRow(n: i + 1, text: body, fills: fills, menuAt: wordMenu?.v == i + 1 ? wordMenu?.w : nil, sel: wordSel?.v == i + 1 ? wordSel : nil,
-                                 hasStrongs: { w in !strongsFor(i + 1, w).isEmpty },
-                                 onPress: { w in pressWord(i + 1, w) },
-                                 onStrongs: { w in openStrongs(i + 1, w) },
-                                 onHighlight: { w in withAnimation(.snappy) { wordMenu = nil; wordSel = WordSel(v: i + 1, lo: w, hi: w) } },
-                                 onSel: { lo, hi in
-                                     let ns = WordSel(v: i + 1, lo: lo, hi: hi)
-                                     if wordSel != ns { wordMenu = nil; wordSel = ns; UISelectionFeedbackGenerator().selectionChanged() }
-                                 },
-                                 onHold: { h in holding = h; if !h { pressedAt = Date() } },
+                        let count = VerseText.words(String(body.characters)).count
+                        let fills = wordFills(s, mk)
+                        VerseRow(n: i + 1, text: body, fills: fills, sel: wordSel?.range(i + 1, count), map: map, onPress: { st, pt in press(i + 1, st, pt) },
                                  second: second, secondLabel: cmp?.abbr ?? "", wide: hsize == .regular, mark: mk,
                                  selected: selected.contains(i + 1), flash: flash == i + 1 || speaker.verse == i + 1)
                             .id(i + 1)
-                            .zIndex(wordMenu?.v == i + 1 || wordSel?.v == i + 1 ? 1 : 0)
                             .onTapGesture {
                                 if holding || Date().timeIntervalSince(pressedAt) < 0.4 { return }
                                 if wordMenu != nil || wordSel != nil { withAnimation(.snappy) { wordMenu = nil; wordSel = nil }; return }
@@ -177,7 +237,10 @@ struct ReaderView: View {
                     footer.padding(.top, 40)
                 }
                 .frame(maxWidth: 680, alignment: .leading)
-                .padding(.horizontal, 20).padding(.top, 28).padding(.bottom, 140)
+                .overlay { wordOverlay }
+                .coordinateSpace(.named("chapter"))
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in wordMenu = nil; wordSel = nil }
+                .padding(.horizontal, 20).padding(.top, 28).padding(.bottom, wordSel != nil || !selected.isEmpty ? 240 : 140)
                 .frame(maxWidth: .infinity)
             }
             .scrollIndicators(.hidden)
@@ -188,6 +251,13 @@ struct ReaderView: View {
             .onChange(of: scrollTo) { _, v in if let v { withAnimation { proxy.scrollTo(v, anchor: .center) }; flashVerse(v); scrollTo = nil } }
             .onChange(of: speaker.verse) { _, v in if let v { withAnimation(.easeInOut(duration: 0.5)) { proxy.scrollTo(v, anchor: UnitPoint(x: 0.5, y: 0.35)) } } }
         }
+    }
+    private func wordFills(_ raw: String, _ mk: Mark?) -> [Int: Color] {
+        guard let ws = mk?.words, !ws.isEmpty else { return [:] }
+        let t = VerseText.shown(raw), cols = VerseText.wordColors(t, VerseText.words(t), ws)
+        var out: [Int: Color] = [:]
+        for (k, f) in VerseText.fullIndex(raw, godOnly: m.godOn).enumerated() { if f >= 0, let c = cols[safe: f] ?? nil, let h = Highlights.of(c) { out[k] = h.fill(p) } }
+        return out
     }
     private func flashVerse(_ v: Int) { flash = v; Task { try? await Task.sleep(for: .seconds(1.4)); withAnimation(.easeOut(duration: 0.8)) { flash = nil } } }
 
@@ -238,7 +308,7 @@ struct ReaderView: View {
         withAnimation(.snappy(duration: 0.32)) { dragX = 0; m.go(b, c) }
     }
     func open(_ b: Int, _ c: Int, verse: Int? = nil) {
-        sheet = nil; selected = []
+        sheet = nil; selected = []; m.tab = .bible
         if speaker.on { speaker.stop() }
         turnDir = (b, c) > (m.book, m.chapter) ? 1 : -1
         withAnimation(.snappy(duration: 0.3)) { m.go(b, c) }
@@ -254,9 +324,8 @@ struct ReaderView: View {
         case .versions: VersionPicker()
         case .settings: SettingsSheet().presentationDetents([.medium, .large])
         case .search: SearchView { b, c, v in open(b, c, verse: v) }
-        case .menu: MenuSheet(go: { next in if case .slides = next { startSlides() } else if case .library = next { sheet = nil; Task { try? await Task.sleep(for: .milliseconds(450)); library = true } } else { sheet = next } }, open: { b, c, v in open(b, c, verse: v) })
-        case .random: RandomSheet(open: { b, c, v in open(b, c, verse: v) }, slides: { startSlides() })
-        case .slides, .library: EmptyView()
+        case .menu: MenuSheet(go: { next in if case .slides = next { startSlides() } else { sheet = next } }, open: { b, c, v in open(b, c, verse: v) })
+        case .slides: EmptyView()
         case .marks: MarksView { b, c, v in open(b, c, verse: v) }
         case .bookmarks: SpotsView(title: "Bookmarks", bookmarks: true) { b, c, v in open(b, c, verse: v) }
         case .history: SpotsView(title: "History", bookmarks: false) { b, c, v in open(b, c, verse: v) }
@@ -272,14 +341,10 @@ struct VerseRow: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
     let n: Int; let text: AttributedString
-    var fills: [Int: Color] = [:]; var menuAt: Int? = nil; var sel: WordSel? = nil
-    var hasStrongs: (Int) -> Bool = { _ in false }
-    var onPress: (Int) -> Void = { _ in }; var onStrongs: (Int) -> Void = { _ in }; var onHighlight: (Int) -> Void = { _ in }
-    var onSel: (Int, Int) -> Void = { _, _ in }; var onHold: (Bool) -> Void = { _ in }
+    var fills: [Int: Color] = [:]; var sel: ClosedRange<Int>? = nil
+    let map: WordMap; let onPress: (UIGestureRecognizer.State, CGPoint) -> Void
     var second: AttributedString? = nil; var secondLabel = ""; var wide = false
     @State private var box = WordBox()
-    @State private var anchor: (w: Int, at: CGPoint, moved: Bool)? = nil   // the word first held
-    @GestureState private var dragging = false
     let mark: Mark?; let selected: Bool; let flash: Bool
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -303,67 +368,14 @@ struct VerseRow: View {
         VerseText.wordText(text)
             .font(Fonts.font(m.font, m.fontSize)).foregroundStyle(p.ink)
             .lineSpacing(Fonts.lineSpacing(m.spacing, m.fontSize))
-            .textRenderer(WordRenderer(box: box, fills: fills, sel: sel.map { $0.lo...$0.hi }, selColor: p.accent.opacity(0.28)))
-            .gesture(WordPress(action: press))
-            .onChange(of: dragging) { _, d in onHold(d) }
-            .overlay(alignment: .topLeading) { wordOverlay }
-            .coordinateSpace(.named("vt\(n)"))
+            .textRenderer(WordRenderer(box: box, fills: fills, sel: sel, selColor: p.accent.opacity(0.28)))
+            .gesture(WordPress(action: onPress))
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("chapter")) } action: { map.place(n, box, $0) }
+            .onDisappear { map.remove(n, box) }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 3).padding(.horizontal, 7)
             .background(RoundedRectangle(cornerRadius: 7).fill(mark.flatMap { Highlights.of($0.color)?.fill(p) } ?? .clear))
             .padding(.horizontal, -7)
-    }
-    /// Hold a word, then lift for the pop-up or slide on to take in more words.
-    private func press(_ state: UIGestureRecognizer.State, _ pt: CGPoint) {
-        switch state {
-        case .began:
-            guard let w = VerseText.nearest(pt, box.rects) else { return }
-            anchor = (w, pt, false); onHold(true); onPress(w)
-        case .changed:
-            guard let a = anchor, a.moved || hypot(pt.x - a.at.x, pt.y - a.at.y) > 12, let w = VerseText.nearest(pt, box.rects) else { return }
-            if !a.moved { if w == a.w { return }; anchor?.moved = true }
-            onSel(min(a.w, w), max(a.w, w))
-        case .ended, .cancelled, .failed:
-            if anchor != nil { anchor = nil; onHold(false) }
-        default: break
-        }
-    }
-    // the Strong's / Highlight pop-up, and the handles
-    @ViewBuilder private var wordOverlay: some View {
-        if let w = menuAt, let r = box.rects[w] {
-            HStack(spacing: 0) {
-                if hasStrongs(w) {
-                    Button { onStrongs(w) } label: { Label("Strong’s", systemImage: "character.book.closed").padding(.horizontal, 14).frame(height: 38) }
-                    Rectangle().fill(.white.opacity(0.25)).frame(width: 0.5, height: 22)
-                }
-                Button { onHighlight(w) } label: { Label("Highlight", systemImage: "highlighter").padding(.horizontal, 14).frame(height: 38) }
-            }
-            .font(.system(size: 14, weight: .semibold)).labelStyle(.titleAndIcon).foregroundStyle(.white)
-            .background(Capsule().fill(Color(white: 0.14)).shadow(color: .black.opacity(0.3), radius: 10, y: 4))
-            .fixedSize()
-            .position(x: r.midX, y: r.minY > 50 ? r.minY - 26 : r.maxY + 26)
-            .transition(.scale(scale: 0.8).combined(with: .opacity))
-        }
-        if let s = sel, let a = box.rects[s.lo], let b = box.rects[s.hi] {
-            handle(top: true).position(x: a.minX - 1, y: a.midY - 4)
-                .highPriorityGesture(drag { w in onSel(min(w, s.hi), s.hi) })
-            handle(top: false).position(x: b.maxX + 1, y: b.midY + 4)
-                .highPriorityGesture(drag { w in onSel(s.lo, max(w, s.lo)) })
-        }
-    }
-    private func handle(top: Bool) -> some View {
-        let h = m.fontSize * 1.3
-        return VStack(spacing: 0) {
-            if top { Circle().fill(p.accent).frame(width: 12, height: 12) }
-            Capsule().fill(p.accent).frame(width: 2.5, height: h)
-            if !top { Circle().fill(p.accent).frame(width: 12, height: 12) }
-        }
-        .frame(width: 40, height: h + 36).contentShape(Rectangle())
-    }
-    private func drag(_ to: @escaping (Int) -> Void) -> some Gesture {
-        DragGesture(minimumDistance: 0, coordinateSpace: .named("vt\(n)")).updating($dragging) { _, d, _ in d = true }.onChanged { g in
-            if let w = VerseText.nearest(g.location, box.rects) { to(w) }
-        }
     }
     private func other(_ t: AttributedString) -> some View {
         (Text(secondLabel + "  ").font(.system(size: max(9, m.fontSize * 0.5), weight: .semibold)).foregroundColor(p.accent) + Text(t))

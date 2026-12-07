@@ -36,6 +36,8 @@ final class Shelf {
     /// Every copy of a book (EPUB, PDF, a second file) by any copy's id. The lists show one of them: an EPUB if there is one.
     private(set) var sets: [String: [Book]] = [:]
     func copies(_ b: Book) -> [Book] { sets[b.id] ?? [b] }
+    /// Came in during the last month.
+    func isNew(_ b: Book) -> Bool { (copies(b).map(\.added).max() ?? 0) > Date().timeIntervalSince1970 - 30 * 86400 }
     func front(_ b: Book) -> Book { sets[b.id]?.first ?? b }
     /// The copy you read last, or the first one.
     func last(_ b: Book, _ m: AppModel) -> Book { copies(b).filter { m.rpos[$0.key] != nil }.max { ShepDoc.num(m.rpos[$0.key]?["t"]) < ShepDoc.num(m.rpos[$1.key]?["t"]) } ?? front(b) }
@@ -169,19 +171,21 @@ final class Shelf {
     }
 
     // MARK: covers
-    @ObservationIgnored private let mem = NSCache<NSString, UIImage>()
+    @ObservationIgnored private let mem: NSCache<NSString, UIImage> = { let c = NSCache<NSString, UIImage>(); c.totalCostLimit = 120_000_000; return c }()
+    private func hold(_ i: UIImage, _ id: String) { mem.setObject(i, forKey: id as NSString, cost: Int(i.size.width * i.scale * i.size.height * i.scale * 4)) }
     func cachedCover(_ b: Book) -> UIImage? { mem.object(forKey: b.id as NSString) }
     /// The book's cover, or the one its other copy has.
     func cover(_ b: Book, model: AppModel) async -> UIImage? {
         for c in [b] + copies(b).filter({ $0 != b }) {
             if Task.isCancelled { return nil }
-            if let i = await ownCover(c, model: model) { if c != b { mem.setObject(i, forKey: b.id as NSString) }; return i }
+            if let i = await ownCover(c, model: model) { if c != b { hold(i, b.id) }; return i }
         }
         return nil
     }
     private func ownCover(_ b: Book, model: AppModel) async -> UIImage? {
         if let i = mem.object(forKey: b.id as NSString) { return i }
         let f = caches.appendingPathComponent("covers/\(b.id).jpg")
+        if CoverPack.has(b), let i = await Task.detached(priority: .userInitiated, operation: { CoverPack.data(b).flatMap { UIImage(data: $0)?.preparingForDisplay() } }).value { hold(i, b.id); return i }
         if let d = try? Data(contentsOf: f) { if d.isEmpty { return nil }; return keep(b, d) }
         if isLocal(b) {
             let d: Data? = await Task.detached(priority: .utility) { [self] in
@@ -198,6 +202,21 @@ final class Shelf {
         }
         return nil
     }
+    /// Covers saved before they were shown this big are made again from the book, once, if it is on this device.
+    @MainActor func sharper(_ b: Book, than old: UIImage) async -> UIImage? {
+        let tried = caches.appendingPathComponent("covers/\(b.id).big")
+        guard old.size.height * old.scale < 640, !fm.fileExists(atPath: tried.path) else { return nil }
+        for c in copies(b) {
+            guard await isHere(c), !Task.isCancelled, let s = await open(c) else { continue }
+            let d = await Task.detached(priority: .utility) { Self.coverData(c, s) }.value
+            try? Data().write(to: tried)
+            guard let d, let i = UIImage(data: d), i.size.height > old.size.height * old.scale, abs(i.size.width / i.size.height - old.size.width / old.size.height) < 0.05 else { continue }
+            try? d.write(to: caches.appendingPathComponent("covers/\(b.id).jpg")); return keep(b, d)
+        }
+        return nil
+    }
+    /// The same as isLocal, asked away from the screen's own work.
+    @MainActor func isHere(_ b: Book) async -> Bool { _ = folder; return await Task.detached(priority: .utility) { [self] in isLocal(b) }.value }
     /// After a book is opened: save its own cover, if it didn't have one yet.
     func noteCover(_ b: Book, _ src: any BookSource) {
         let f = caches.appendingPathComponent("covers/\(b.id).jpg")
@@ -207,12 +226,12 @@ final class Shelf {
     private func keep(_ b: Book, _ d: Data) -> UIImage? {
         guard let raw = UIImage(data: d) else { return nil }
         let i = raw.preparingForDisplay() ?? raw       // unpacked here, not while scrolling
-        mem.setObject(i, forKey: b.id as NSString); return i
+        hold(i, b.id); return i
     }
     static func coverData(_ b: Book, _ src: any BookSource) -> Data? {
         if let p = src as? PDFSource {
             guard let doc = PDFDocument(data: p.d), let page = doc.page(at: 0) else { return nil }
-            return page.thumbnail(of: CGSize(width: 320, height: 480), for: .mediaBox).jpegData(compressionQuality: 0.82)
+            return page.thumbnail(of: CGSize(width: 480, height: 720), for: .mediaBox).jpegData(compressionQuality: 0.82)
         }
         return BookFiles.epubCover(src).flatMap { BookFiles.small($0) }
     }
@@ -265,7 +284,7 @@ struct LibraryView: View {
                     }
                 }
             }
-            .background(GlassBack())
+            .background(p.bg.ignoresSafeArea())
             .searchable(text: $q, placement: Mac.on ? .automatic : .navigationBarDrawer(displayMode: .automatic), prompt: "Title or author")
             .navigationTitle("Library").navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -320,9 +339,9 @@ struct LibraryView: View {
     private var booksPage: some View {
         ScrollView {
             if sort == "author" {
-                LazyVGrid(columns: columns, spacing: list ? 0 : 32) {
+                LazyVGrid(columns: columns, spacing: rows) {
                     ForEach(shelf.byAuthor, id: \.name) { g in
-                        Section { ForEach(g.books) { tile($0) } } header: { Text(g.name.isEmpty ? "Other books" : g.name).font(.system(size: 17, weight: .bold)).foregroundStyle(p.ink).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8) }
+                        Section { ForEach(g.books) { tile($0) } } header: { Text(g.name.isEmpty ? "Other books" : g.name).textCase(.uppercase).font(.system(size: Mac.on ? 16 : 13, weight: .semibold)).tracking(1).foregroundStyle(p.ink).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8).padding(.bottom, list ? 4 : 16 - rows) }
                     }
                 }.padding(.horizontal, edge).padding(.vertical, 18).padding(.bottom, NavBar.room + 20)
             } else { grid(sort == "recent" ? shelf.newest : shelf.byTitle) }
@@ -364,59 +383,61 @@ struct LibraryView: View {
     }
     // spacing like Apple Books: two across on a phone, more on a bigger screen, with plenty of room around each book
     private var two: Bool { across == .compact && down == .regular }
-    private var gap: CGFloat { two ? 26 : 34 }
-    private var edge: CGFloat { list ? 16 : two ? 26 : 36 }
-    private var columns: [GridItem] { list ? [GridItem(.flexible())] : two ? Array(repeating: GridItem(.flexible(), spacing: gap, alignment: .top), count: 2) : [GridItem(.adaptive(minimum: 138, maximum: 190), spacing: gap, alignment: .top)] }
+    private var gap: CGFloat { two ? 22 : Mac.on ? 34 : 25 }
+    private var edge: CGFloat { list ? 16 : two ? 20 : Mac.on ? 36 : 24 }
+    private var rows: CGFloat { list ? 0 : Mac.on ? 40 : 28 }
+    private var columns: [GridItem] { list ? [GridItem(.flexible())] : two ? Array(repeating: GridItem(.flexible(), spacing: gap, alignment: .top), count: 2) : [GridItem(.adaptive(minimum: Mac.on ? 210 : 158, maximum: Mac.on ? 280 : 220), spacing: gap, alignment: .top)] }
     private func grid(_ books: [Book]) -> some View {
-        LazyVGrid(columns: columns, spacing: list ? 0 : 32) { ForEach(books) { tile($0) } }.padding(.horizontal, edge).padding(.vertical, 18).padding(.bottom, NavBar.room + 20)
+        LazyVGrid(columns: columns, spacing: rows) { ForEach(books) { tile($0) } }.padding(.horizontal, edge).padding(.vertical, 18).padding(.bottom, NavBar.room + 20)
     }
     private func tile(_ b: Book) -> some View {
-        Button { page = b } label: { if list { BookRow(book: b) } else { BookTile(book: b) } }.buttonStyle(.plain)
-            .contextMenu {
-                let l = shelf.copies(b)
-                ForEach(l) { c in Button { reading = c } label: { Label(l.count > 1 ? "Read \(c.label(l))" : "Read", systemImage: "book") } }
-                ForEach(l) { c in Button { BookShare.shared.share(c) } label: { Label(l.count > 1 ? "Share \(c.label(l))" : "Share book", systemImage: "square.and.arrow.up") } }
-                ForEach(l) { c in Button { renaming = .book(c) } label: { Label(l.count > 1 ? "Rename \(c.label(l))" : "Rename book or author", systemImage: "pencil") } }
-            }
+        Group {
+            if list { Button { page = b } label: { BookRow(book: b) }.buttonStyle(.plain).contextMenu { choices(b) } }
+            else { BookTile(book: b, open: { page = b }) { choices(b) } }
+        }
+    }
+    @ViewBuilder private func choices(_ b: Book) -> some View {
+        let l = shelf.copies(b)
+        ForEach(l) { c in Button { reading = c } label: { Label(l.count > 1 ? "Read \(c.label(l))" : "Read", systemImage: "book") } }
+        ForEach(l) { c in Button { BookShare.shared.share(c) } label: { Label(l.count > 1 ? "Share \(c.label(l))" : "Share book", systemImage: "square.and.arrow.up") } }
+        ForEach(l) { c in Button { renaming = .book(c) } label: { Label(l.count > 1 ? "Rename \(c.label(l))" : "Rename book or author", systemImage: "pencil") } }
     }
 }
 
 /// One author's books, kept up to date if one is renamed.
 struct AuthorPage<G: View>: View {
+    @Environment(\.palette) private var p
     let name: String; @ViewBuilder let grid: ([Book]) -> G
     var body: some View {
-        ScrollView { grid(Shelf.shared.byAuthor.first { $0.name == name }?.books ?? []) }.background(GlassBack()).navigationTitle(name.isEmpty ? "Other books" : name).navigationBarTitleDisplayMode(.inline)
+        ScrollView { grid(Shelf.shared.byAuthor.first { $0.name == name }?.books ?? []) }.background(p.bg.ignoresSafeArea()).navigationTitle(name.isEmpty ? "Other books" : name).navigationBarTitleDisplayMode(.inline)
     }
 }
 
 /// A book's cover, or its name on a colour until there is one.
 struct BookCover: View {
     @Environment(AppModel.self) private var m
-    @Environment(\.palette) private var p
     let book: Book; let words: Bool; var corner: CGFloat = 6; var whole = false      // whole: the cover's own shape, never cropped
     @State private var got: (id: String, img: UIImage)? = nil
     var body: some View {
         let img = got?.id == book.id ? got?.img : Shelf.shared.cachedCover(book)
-        let pct = words ? m.rpos[Shelf.shared.last(book, m).key]?["pct"] as? Double : nil
         ZStack {
             if let img { Color.clear.overlay { Image(uiImage: img).resizable().scaledToFill() } }       // an odd-shaped cover is cropped, not wider
             else {
                 LinearGradient(colors: [Color(hue: book.hue, saturation: 0.35, brightness: 0.55), Color(hue: book.hue, saturation: 0.45, brightness: 0.35)], startPoint: .top, endPoint: .bottom)
                 if words { VStack(spacing: 6) {
-                    Text(book.title).font(.system(size: 13, weight: .semibold, design: .serif)).multilineTextAlignment(.center).lineLimit(5)
-                    if !book.author.isEmpty { Text(book.author).font(.system(size: 10)).opacity(0.8).lineLimit(2).multilineTextAlignment(.center) }
-                }.foregroundStyle(.white).padding(8) }
+                    Text(book.title).font(.system(size: Mac.on ? 21 : 17, weight: .semibold, design: .serif)).multilineTextAlignment(.center).lineLimit(6).minimumScaleFactor(0.45)
+                    if !book.author.isEmpty { Text(book.author).font(.system(size: Mac.on ? 14 : 11.5)).opacity(0.8).lineLimit(2).minimumScaleFactor(0.6).multilineTextAlignment(.center) }
+                }.foregroundStyle(.white).padding(.vertical, 10).padding(.leading, 18).padding(.trailing, 10) }
             }
         }
         .aspectRatio(whole ? img.map { $0.size.width / max(1, $0.size.height) } ?? 2 / 3 : 2 / 3, contentMode: .fit).frame(maxWidth: whole ? nil : .infinity)
         .clipShape(RoundedRectangle(cornerRadius: corner))
-        .overlay(alignment: .bottom) {
-            if let pct, pct > 0 {
-                GeometryReader { g in Rectangle().fill(p.accent).frame(width: g.size.width * min(1, pct), height: 3) }.frame(height: 3)
-            }
+        .task(id: book.id) { let b = book; 
+            if Shelf.shared.cachedCover(b) == nil, let i = await Shelf.shared.cover(b, model: m), !Task.isCancelled { got = (b.id, i) }
+            guard words, let i = got?.id == b.id ? got?.img : Shelf.shared.cachedCover(b) else { return }
+            try? await Task.sleep(for: .milliseconds(400)); if Task.isCancelled { return }       // not for books flying past
+            if let s = await Shelf.shared.sharper(b, than: i), !Task.isCancelled { got = (b.id, s) }
         }
-        .overlay(alignment: .topTrailing) { if words && book.kind == "pdf" { Text("PDF").font(.system(size: 9, weight: .bold)).padding(.horizontal, 5).padding(.vertical, 2).background(Capsule().fill(.black.opacity(0.55))).foregroundStyle(.white).padding(5) } }
-        .task(id: book.id) { let b = book; if Shelf.shared.cachedCover(b) == nil, let i = await Shelf.shared.cover(b, model: m), !Task.isCancelled { got = (b.id, i) } }
     }
 }
 
@@ -442,18 +463,34 @@ struct BookRow: View {
     }
 }
 
-struct BookTile: View {
+/// A big cover and, under it, only how far you are, a cloud if it isn't on this device, and the menu (as in Apple Books).
+struct BookTile<Choices: View>: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
-    let book: Book
+    let book: Book; let open: () -> Void; @ViewBuilder let choices: () -> Choices
+    @State private var away = false
+    @State private var getting = false
     var body: some View {
-        let pct = m.rpos[Shelf.shared.last(book, m).key]?["pct"] as? Double
-        VStack(alignment: .leading, spacing: 3) {
-            StandingBook(book: book).padding(.bottom, 9)
-            Text(book.title).font(.system(size: 13.5, weight: .medium)).foregroundStyle(p.ink).lineLimit(2).multilineTextAlignment(.leading)
-            Text([book.author, pct.map { $0 > 0.995 ? "Finished" : $0 < 0.01 ? "" : "\(Int($0 * 100))%" } ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.system(size: 12)).foregroundStyle(p.muted).lineLimit(1)
+        let shelf = Shelf.shared, pct = m.rpos[shelf.last(book, m).key]?["pct"] as? Double, size: CGFloat = Mac.on ? 15 : 12.5
+        VStack(spacing: Mac.on ? 8 : 5) {
+            Button(action: open) { StandingBook(book: book, corner: Mac.on ? 4 : 3) }.buttonStyle(.plain).contextMenu { choices() }
+                .accessibilityLabel(book.author.isEmpty ? book.title : "\(book.title), \(book.author)")
+            HStack(spacing: 0) {
+                if let pct { Text(pct > 0.995 ? "Finished" : "\(max(1, Int(pct * 100)))%").monospacedDigit() }
+                else if shelf.isNew(book) { Text("NEW").font(.system(size: size - 1.5, weight: .bold)).foregroundStyle(.white).padding(.horizontal, 7).padding(.vertical, 2).background(Capsule().fill(p.accent)) }
+                Spacer(minLength: 4)
+                if getting { ProgressView().controlSize(.mini).frame(width: 30, height: 30) }
+                else if away { Button(action: get) { Image(systemName: "icloud").frame(width: 30, height: 30).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel("Download") }
+                Menu { choices() } label: { Image(systemName: "ellipsis").font(.system(size: size + 3, weight: .semibold)).frame(width: 34, height: 30, alignment: .trailing).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).accessibilityLabel("More")
+            }
+            .font(.system(size: size + 0.5)).foregroundStyle(p.muted).frame(height: 30)
         }
+        .task(id: book.id) { away = false; for c in shelf.copies(book) { if await shelf.isHere(c) { return } }; if !Task.isCancelled { away = true } }
+    }
+    private func get() {
+        getting = true
+        Task { @MainActor in if await Shelf.shared.open(Shelf.shared.last(book, m)) != nil { away = false } else { BookShare.shared.failed = true }; getting = false }
     }
 }
 

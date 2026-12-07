@@ -6,11 +6,30 @@ import PDFKit
 
 /// A cover facing you in its own shape, standing on the same line as its neighbours, with a soft shadow (as in Apple Books).
 struct StandingBook: View {
+    @Environment(\.palette) private var p
     let book: Book; var corner: CGFloat = 4
     var body: some View {
-        Color.clear.aspectRatio(2 / 3, contentMode: .fit)
-            .overlay(alignment: .bottom) { BookCover(book: book, words: true, corner: corner, whole: true).background { RoundedRectangle(cornerRadius: corner).fill(.black.opacity(0.9)).padding(1).shadow(color: .black.opacity(0.24), radius: 7, y: 4) } }
+        Color.clear.aspectRatio(0.645, contentMode: .fit)
+            .overlay(alignment: .bottom) {
+                BookCover(book: book, words: true, corner: corner, whole: true)
+                    .overlay { Spine().clipShape(RoundedRectangle(cornerRadius: corner)).allowsHitTesting(false) }
+                    .background {
+                        RoundedRectangle(cornerRadius: corner).fill(.black).padding(1)
+                            .shadow(color: .black.opacity(p.dark ? 0.4 : 0.16), radius: 2, y: 1).shadow(color: .black.opacity(p.dark ? 0.5 : 0.26), radius: 11, y: 8)
+                    }
+            }
             .contentShape(Rectangle())
+    }
+}
+/// The fold down the left of a cover, and the light on its edges.
+struct Spine: View {
+    var body: some View {
+        GeometryReader { g in
+            LinearGradient(stops: [.init(color: .black.opacity(0.22), location: 0), .init(color: .white.opacity(0.22), location: 0.12), .init(color: .white.opacity(0.06), location: 0.42), .init(color: .black.opacity(0.26), location: 0.58), .init(color: .white.opacity(0.2), location: 0.72), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing)
+                .frame(width: g.size.width * 0.085)
+            Rectangle().fill(.black.opacity(0.16)).frame(width: 0.7).frame(maxWidth: .infinity, alignment: .trailing)
+            LinearGradient(colors: [.white.opacity(0.3), .clear], startPoint: .top, endPoint: .bottom).frame(height: 1.5)
+        }
     }
 }
 

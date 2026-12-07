@@ -39,7 +39,7 @@ enum BookFiles {
     }
     static func small(_ d: Data) -> Data? {
         guard let img = UIImage(data: d), img.size.height > 0 else { return nil }
-        let h = min(480, img.size.height * img.scale), w = max(1, img.size.width / img.size.height * h)
+        let h = min(720, img.size.height * img.scale), w = max(1, img.size.width / img.size.height * h)
         let fmt = UIGraphicsImageRendererFormat(); fmt.scale = 1; fmt.opaque = true
         return UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: fmt).image { _ in img.draw(in: CGRect(x: 0, y: 0, width: w, height: h)) }.jpegData(compressionQuality: 0.82)
     }

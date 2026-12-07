@@ -12,7 +12,11 @@ struct MyBibleApp: App {
         NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { _ in AppModel.shared.flush() }
     }
     var body: some Scene {
-        WindowGroup { Root().environment(model).onOpenURL { model.openLink($0) }.task { Mac.window(); model.macFolders() } }
+        WindowGroup { Root().environment(model).onOpenURL { model.openLink($0) }.task {
+            #if DEBUG && targetEnvironment(macCatalyst)
+            if UserDefaults.standard.string(forKey: "makeCovers") != nil { return await CoverPack.make() }
+            #endif
+            Mac.window(); model.macFolders() } }
             .defaultSize(width: 1180, height: 820)
             .commands { Keys(m: model) }
             .onChange(of: phase) { _, p in if p == .active { model.takeTicks(); model.remind(); Task { await model.syncNow(); await model.cloudSync() } } else { model.flush(); if p == .background { model.share(); Task { await model.cloudSync() } } } }

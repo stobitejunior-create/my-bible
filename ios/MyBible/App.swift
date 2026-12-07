@@ -1,4 +1,4 @@
-// My Bible for iPhone and iPad, written in Swift (SwiftUI). The same Bibles, Strong's dictionary and cross
+// Bible for iPhone, iPad and Mac, written in Swift (SwiftUI). The same Bibles, Strong's dictionary and cross
 // references as the Mac app, and the same Stobite account for Sync.
 
 import SwiftUI

@@ -149,7 +149,7 @@ struct MenuSheet: View {
                 } footer: { Text("iCloud Drive keeps your highlights, notes, bookmarks and Shepherding the same on your iPhone and iPad. Choose the same folder on both.") }
             }
             .scrollContentBackground(.hidden).background(GlassBack())
-            .navigationTitle("My Bible").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Bible").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .presentationDetents([.medium, .large])
@@ -318,7 +318,7 @@ struct CloudView: View {
                 } else {
                     Section {
                         Button { picking = true } label: { Label("Choose an iCloud Drive folder", systemImage: "folder.badge.plus") }
-                    } footer: { Text("Pick (or make) a folder in iCloud Drive, such as “My Bible”. The app keeps your highlights, notes, bookmarks and Shepherding there, and your iPhone and iPad stay the same when they both use that folder.") }
+                    } footer: { Text("Pick (or make) a folder in iCloud Drive, such as “Bible”. The app keeps your highlights, notes, bookmarks and Shepherding there, and your iPhone, iPad and Mac stay the same when they both use that folder.") }
                 }
             }
             .scrollContentBackground(.hidden).background(GlassBack())

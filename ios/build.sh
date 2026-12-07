@@ -10,7 +10,7 @@ node ios/make_makarios.mjs >/dev/null || echo "Couldn’t refresh the Dag Heward
 DD="$HOME/Library/Developer/Xcode/DerivedData/MyBible-cli"
 xcodebuild -project ios/MyBible.xcodeproj -scheme MyBible -configuration Release -destination 'generic/platform=iOS' \
   -derivedDataPath "$DD" -allowProvisioningUpdates build -quiet 2>&1 | grep -E "error|warning: .*provision" || true
-APP="$DD/Build/Products/Release-iphoneos/My Bible.app"
+APP="$DD/Build/Products/Release-iphoneos/Bible.app"
 [[ -d "$APP" ]] || { echo "Build failed"; exit 1; }
 echo "Built $APP"
 [[ "${1:-}" == "--check" ]] && exit 0

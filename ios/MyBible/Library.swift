@@ -190,7 +190,7 @@ struct LibraryView: View {
                         case "new": ScrollView { grid(Array(shelf.books.sorted { $0.added > $1.added }.prefix(120))) }
                         default:
                             let r = recent
-                            if r.isEmpty { Text("Books you open show here, with how far you’ve read. Places from your Mac show here too once Sync is on.").font(.system(size: 14)).foregroundStyle(p.muted).multilineTextAlignment(.center).padding(40); Spacer() }
+                            if r.isEmpty { Text("Books you open show here, with how far you’ve read. Places from your other devices show here too.").font(.system(size: 14)).foregroundStyle(p.muted).multilineTextAlignment(.center).padding(40); Spacer() }
                             else { ScrollView { grid(r) } }
                         }
                     }
@@ -273,7 +273,7 @@ struct BookTile: View {
         let pct = m.rpos[book.key]?["pct"] as? Double
         VStack(alignment: .leading, spacing: 5) {
             ZStack {
-                if let img { Image(uiImage: img).resizable().scaledToFill() }
+                if let img { Color.clear.overlay { Image(uiImage: img).resizable().scaledToFill() } }       // an odd-shaped cover is cropped, not wider
                 else {
                     LinearGradient(colors: [Color(hue: book.hue, saturation: 0.35, brightness: 0.55), Color(hue: book.hue, saturation: 0.45, brightness: 0.35)], startPoint: .top, endPoint: .bottom)
                     VStack(spacing: 6) {

@@ -151,7 +151,7 @@ struct NotifySheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if refused { Section { Text("Notifications are off for My Bible in the iPhone’s Settings.").foregroundStyle(p.ink); Button("Open Settings") { if let u = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(u) } } }.listRowBackground(p.pane) }
+                if refused { Section { Text("Notifications are off for Bible in the iPhone’s Settings.").foregroundStyle(p.ink); Button("Open Settings") { if let u = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(u) } } }.listRowBackground(p.pane) }
                 Section { ForEach([Remind.morning, .evening, .pray]) { row($0) } }.listRowBackground(p.pane)
                 Section { ForEach([Remind.visit, .birthday, .church, .badge]) { row($0) } }.listRowBackground(p.pane)
                 Section { Button(sent ? "Coming in 5 seconds" : "Send me a test") { test() }.disabled(sent) } footer: { Text("Hold a notification about one person to tick it off or move it to tomorrow.") }.listRowBackground(p.pane)

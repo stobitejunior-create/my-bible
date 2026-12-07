@@ -113,14 +113,14 @@ extension AppModel {
     }
 }
 
-/// A long press that knows where the finger is.
+/// A long press that knows where the finger is, and follows it until it lifts.
 struct WordPress: UIGestureRecognizerRepresentable {
-    let action: (CGPoint) -> Void
+    let action: (UIGestureRecognizer.State, CGPoint) -> Void
     func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
         let g = UILongPressGestureRecognizer(); g.minimumPressDuration = 0.4; return g
     }
     func handleUIGestureRecognizerAction(_ r: UILongPressGestureRecognizer, context: Context) {
-        if r.state == .began { action(context.converter.localLocation) }
+        action(r.state, context.converter.localLocation)
     }
 }
 

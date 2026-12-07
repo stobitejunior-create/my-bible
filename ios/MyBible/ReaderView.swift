@@ -14,6 +14,7 @@ struct ReaderView: View {
     @State private var wordMenu: WordSpot? = nil     // long-pressed word with its little pop-up
     @State private var wordSel: WordSel? = nil       // words picked for highlighting (handles showing)
     @State private var pressedAt = Date.distantPast
+    @State private var holding = false               // a finger is picking words: the page must not scroll or turn
     @State private var showExit = false
     @State private var exitTask: Task<Void, Never>?
     @Environment(\.horizontalSizeClass) private var hsize
@@ -61,9 +62,9 @@ struct ReaderView: View {
         .fullScreenCover(isPresented: $library) { LibraryView().environment(m).environment(\.palette, p) }
         .fullScreenCover(isPresented: $slides) { SlideshowView { b, c, v in open(b, c, verse: v) }.environment(m) }
         .sheet(item: $sheet) { s in sheetView(s).environment(\.palette, p).preferredColorScheme(p.dark ? .dark : .light) }
-        .onChange(of: m.book) { selected = []; wordMenu = nil; wordSel = nil }
-        .onChange(of: m.chapter) { selected = []; wordMenu = nil; wordSel = nil }
-        .onChange(of: m.version) { wordMenu = nil; wordSel = nil }
+        .onChange(of: m.book) { selected = []; wordMenu = nil; wordSel = nil; holding = false }
+        .onChange(of: m.chapter) { selected = []; wordMenu = nil; wordSel = nil; holding = false }
+        .onChange(of: m.version) { wordMenu = nil; wordSel = nil; holding = false }
         .onAppear { speaker.onChapterEnd = { [self] in
             guard m.next(1) != nil else { return }
             turn(1)
@@ -158,13 +159,17 @@ struct ReaderView: View {
                                  onPress: { w in pressWord(i + 1, w) },
                                  onStrongs: { w in openStrongs(i + 1, w) },
                                  onHighlight: { w in withAnimation(.snappy) { wordMenu = nil; wordSel = WordSel(v: i + 1, lo: w, hi: w) } },
-                                 onSel: { ns in wordSel = ns },
+                                 onSel: { lo, hi in
+                                     let ns = WordSel(v: i + 1, lo: lo, hi: hi)
+                                     if wordSel != ns { wordMenu = nil; wordSel = ns; UISelectionFeedbackGenerator().selectionChanged() }
+                                 },
+                                 onHold: { h in holding = h; if !h { pressedAt = Date() } },
                                  second: second, secondLabel: cmp?.abbr ?? "", wide: hsize == .regular, mark: mk,
                                  selected: selected.contains(i + 1), flash: flash == i + 1 || speaker.verse == i + 1)
                             .id(i + 1)
                             .zIndex(wordMenu?.v == i + 1 || wordSel?.v == i + 1 ? 1 : 0)
                             .onTapGesture {
-                                if Date().timeIntervalSince(pressedAt) < 0.7 { return }
+                                if holding || Date().timeIntervalSince(pressedAt) < 0.4 { return }
                                 if wordMenu != nil || wordSel != nil { withAnimation(.snappy) { wordMenu = nil; wordSel = nil }; return }
                                 withAnimation(.snappy(duration: 0.22)) { if selected.contains(i + 1) { selected.remove(i + 1) } else { selected.insert(i + 1) } }
                             }
@@ -176,6 +181,7 @@ struct ReaderView: View {
                 .frame(maxWidth: .infinity)
             }
             .scrollIndicators(.hidden)
+            .scrollDisabled(holding)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in onScroll(y) }
             .simultaneousGesture(swipe)
             .onAppear { if let v = scrollTo { proxy.scrollTo(v, anchor: .center); flashVerse(v); scrollTo = nil } }
@@ -210,16 +216,19 @@ struct ReaderView: View {
         if y < 60 { if barHidden { barHidden = false }; lastY = y; return }
         if d > 8 { if !barHidden { barHidden = true }; lastY = y } else if d < -14 { if barHidden { barHidden = false }; lastY = y; peekExit() }
     }
+    /// Words are being picked, so a sideways drag belongs to the highlight, not the page.
+    private var picking: Bool { holding || wordSel != nil || wordMenu != nil }
     private var swipe: some Gesture {
         DragGesture(minimumDistance: 24)
             .onChanged { g in
                 let dx = g.translation.width, dy = g.translation.height
+                guard !picking else { if dragX != 0 { dragX = 0 }; return }
                 guard abs(dx) > abs(dy) * 1.6 else { return }
                 dragX = m.next(dx < 0 ? 1 : -1) == nil ? dx / 4 : dx
             }
             .onEnded { g in
                 let dx = g.translation.width, dy = g.translation.height, v = g.predictedEndTranslation.width
-                if abs(dx) > abs(dy) * 1.6, abs(dx) > 70 || abs(v) > 260, m.next(dx < 0 ? 1 : -1) != nil { turn(dx < 0 ? 1 : -1) }
+                if !picking, abs(dx) > abs(dy) * 1.6, abs(dx) > 70 || abs(v) > 260, m.next(dx < 0 ? 1 : -1) != nil { turn(dx < 0 ? 1 : -1) }
                 else { withAnimation(.snappy) { dragX = 0 } }
             }
     }
@@ -266,9 +275,11 @@ struct VerseRow: View {
     var fills: [Int: Color] = [:]; var menuAt: Int? = nil; var sel: WordSel? = nil
     var hasStrongs: (Int) -> Bool = { _ in false }
     var onPress: (Int) -> Void = { _ in }; var onStrongs: (Int) -> Void = { _ in }; var onHighlight: (Int) -> Void = { _ in }
-    var onSel: (WordSel) -> Void = { _ in }
+    var onSel: (Int, Int) -> Void = { _, _ in }; var onHold: (Bool) -> Void = { _ in }
     var second: AttributedString? = nil; var secondLabel = ""; var wide = false
     @State private var box = WordBox()
+    @State private var anchor: (w: Int, at: CGPoint, moved: Bool)? = nil   // the word first held
+    @GestureState private var dragging = false
     let mark: Mark?; let selected: Bool; let flash: Bool
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -293,13 +304,29 @@ struct VerseRow: View {
             .font(Fonts.font(m.font, m.fontSize)).foregroundStyle(p.ink)
             .lineSpacing(Fonts.lineSpacing(m.spacing, m.fontSize))
             .textRenderer(WordRenderer(box: box, fills: fills, sel: sel.map { $0.lo...$0.hi }, selColor: p.accent.opacity(0.28)))
-            .gesture(WordPress { pt in if let w = VerseText.nearest(pt, box.rects) { onPress(w) } })
+            .gesture(WordPress(action: press))
+            .onChange(of: dragging) { _, d in onHold(d) }
             .overlay(alignment: .topLeading) { wordOverlay }
             .coordinateSpace(.named("vt\(n)"))
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 3).padding(.horizontal, 7)
             .background(RoundedRectangle(cornerRadius: 7).fill(mark.flatMap { Highlights.of($0.color)?.fill(p) } ?? .clear))
             .padding(.horizontal, -7)
+    }
+    /// Hold a word, then lift for the pop-up or slide on to take in more words.
+    private func press(_ state: UIGestureRecognizer.State, _ pt: CGPoint) {
+        switch state {
+        case .began:
+            guard let w = VerseText.nearest(pt, box.rects) else { return }
+            anchor = (w, pt, false); onHold(true); onPress(w)
+        case .changed:
+            guard let a = anchor, a.moved || hypot(pt.x - a.at.x, pt.y - a.at.y) > 12, let w = VerseText.nearest(pt, box.rects) else { return }
+            if !a.moved { if w == a.w { return }; anchor?.moved = true }
+            onSel(min(a.w, w), max(a.w, w))
+        case .ended, .cancelled, .failed:
+            if anchor != nil { anchor = nil; onHold(false) }
+        default: break
+        }
     }
     // the Strong's / Highlight pop-up, and the handles
     @ViewBuilder private var wordOverlay: some View {
@@ -319,9 +346,9 @@ struct VerseRow: View {
         }
         if let s = sel, let a = box.rects[s.lo], let b = box.rects[s.hi] {
             handle(top: true).position(x: a.minX - 1, y: a.midY - 4)
-                .highPriorityGesture(drag { w in onSel(WordSel(v: s.v, lo: min(w, s.hi), hi: s.hi)) })
+                .highPriorityGesture(drag { w in onSel(min(w, s.hi), s.hi) })
             handle(top: false).position(x: b.maxX + 1, y: b.midY + 4)
-                .highPriorityGesture(drag { w in onSel(WordSel(v: s.v, lo: s.lo, hi: max(w, s.lo))) })
+                .highPriorityGesture(drag { w in onSel(s.lo, max(w, s.lo)) })
         }
     }
     private func handle(top: Bool) -> some View {
@@ -334,7 +361,7 @@ struct VerseRow: View {
         .frame(width: 40, height: h + 36).contentShape(Rectangle())
     }
     private func drag(_ to: @escaping (Int) -> Void) -> some Gesture {
-        DragGesture(minimumDistance: 0, coordinateSpace: .named("vt\(n)")).onChanged { g in
+        DragGesture(minimumDistance: 0, coordinateSpace: .named("vt\(n)")).updating($dragging) { _, d, _ in d = true }.onChanged { g in
             if let w = VerseText.nearest(g.location, box.rects) { to(w) }
         }
     }

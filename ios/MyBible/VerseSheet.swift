@@ -11,19 +11,20 @@ struct VerseSheet: View {
     let open: (Int, Int, Int?) -> Void
     let strongs: (String, String) -> Void
     @State private var allVersions = false
+    @State private var found: Extras?
 
     var body: some View {
-        let b = m.book, c = m.chapter, raw = Bible.verse(m.version, b, c, verse)
+        let b = m.book, c = m.chapter, raw = Bible.verse(m.version, b, c, verse), k = Extras.Key(ver: m.version, b: b, c: c, v: verse), x = found ?? Extras.now(k)
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(VerseText.plain(raw)).font(Fonts.font(m.font, 18)).foregroundStyle(p.ink).lineSpacing(5).padding(.bottom, 6)
 
-                    let words = Bible.version(m.version).strongs ? VerseText.strongsWords(raw) : (Bible.version("kjv").strongs ? VerseText.strongsWords(Bible.verse("kjv", b, c, verse)) : [])
-                    if !words.isEmpty {
+                    if let x {
+                    if !x.words.isEmpty {
                         label(m.ver.strongs ? "Strong’s" : "Strong’s (KJV)")
                         FlowLayout(spacing: 6) {
-                            ForEach(Array(words.enumerated()), id: \.offset) { _, w in
+                            ForEach(Array(x.words.enumerated()), id: \.offset) { _, w in
                                 Button { strongs(w.word, w.ids[0]) } label: {
                                     Text(w.word).font(Fonts.font(m.font, 15)).foregroundStyle(p.ink).padding(.horizontal, 11).padding(.vertical, 5)
                                         .pane(p, Capsule())
@@ -33,21 +34,18 @@ struct VerseSheet: View {
                     }
 
                     label("Other versions")
-                    let others = Bible.versions.filter { $0.id != m.version && !Bible.verse($0.id, b, c, verse).isEmpty }
+                    let others = x.others
                     ForEach(allVersions ? others : Array(others.prefix(4))) { v in
-                        let t = VerseText.plain(Bible.verse(v.id, b, c, verse))
-                        if !t.isEmpty {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(v.abbr).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(p.accent)
-                                Text(t).font(Fonts.font(m.font, 15)).foregroundStyle(p.muted).lineSpacing(3)
-                            }.padding(.vertical, 6)
-                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(v.abbr).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(p.accent)
+                            Text(v.text).font(Fonts.font(m.font, 15)).foregroundStyle(p.muted).lineSpacing(3)
+                        }.padding(.vertical, 6)
                     }
                     if others.count > 4 {
                         Button { withAnimation { allVersions.toggle() } } label: { Text(allVersions ? "Show fewer" : "Show all \(others.count) versions").font(.system(size: 14, weight: .medium)) }.padding(.top, 4)
                     }
 
-                    let xr = xrefs(b, c, verse)
+                    let xr = x.xrefs
                     label("Cross references")
                     if xr.isEmpty { Text("No cross references for this verse.").font(.system(size: 13)).foregroundStyle(p.muted) }
                     ForEach(Array(xr.enumerated()), id: \.offset) { _, x in
@@ -58,31 +56,20 @@ struct VerseSheet: View {
                             }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 7)
                         }
                     }
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20).padding(.bottom, 40)
             }
             .background(GlassBack())
             .navigationTitle(Bible.ref(b, c, verse)).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .task { if found == nil { found = await Extras.get(k) } }
         }
         .tint(p.accent)
     }
     private func label(_ s: String) -> some View { Text(s).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.muted).padding(.top, 20).padding(.bottom, 8) }
 
-    struct XRef { let b: Int; let c: Int; let v: Int; let label: String; let text: String }
-    private func xrefs(_ b: Int, _ c: Int, _ v: Int) -> [XRef] {
-        let list = Bible.xrefs[safe: b]?[safe: c]?[safe: v - 1] ?? ""
-        return list.split(separator: " ").compactMap { t in
-            let g = String(t).split(separator: "-")
-            let a = g[0].split(separator: ".").compactMap { Int($0) }
-            guard a.count == 3, a[0] < 66 else { return nil }
-            var label = "\(Bible.names[a[0]]) \(a[1]):\(a[2])"
-            if g.count > 1 { let e = g[1].split(separator: ".").compactMap { Int($0) }; label += e.count == 2 ? "–\(e[0]):\(e[1])" : "–\(e.first ?? 0)" }
-            var text = VerseText.plain(Bible.verse(m.version, a[0], a[1] - 1, a[2]))
-            if text.count > 130 { text = String(text.prefix(127)) + "…" }
-            return XRef(b: a[0], c: a[1] - 1, v: a[2], label: label, text: text)
-        }
-    }
 }
 
 /// Wraps its children onto new lines, like words in a paragraph.

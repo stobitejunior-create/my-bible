@@ -32,7 +32,7 @@ struct ReaderView: View {
     @State private var turnDir = 1
     @State private var flash: Int? = nil
     @State private var scrollTo: Int? = nil
-    @State private var tapTask: Task<Void, Never>?
+    @State private var lastTap: (v: Int, at: Date)? = nil
     @State private var said: String? = nil           // a few words shown for a moment after a double tap
     @State private var sayTask: Task<Void, Never>?
 
@@ -46,19 +46,9 @@ struct ReaderView: View {
                 .id("\(m.book).\(m.chapter).\(m.version)")
                 .transition(.asymmetric(insertion: .move(edge: turnDir > 0 ? .trailing : .leading), removal: .move(edge: turnDir > 0 ? .leading : .trailing)))
                 .modifier(Pulled(pull: pull))
-            if let ws = wordSel {
-                if !holding {    // out of the way while a finger is picking words
-                    WordBar(sel: ws, close: { withAnimation(.snappy) { wordSel = nil } }).transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            } else if !selected.isEmpty {
-                HighlightBar(verses: selected.sorted(), close: { withAnimation(.snappy) { selected = [] } }, more: { v in sheet = .verse(v); selected = [] }, note: { v in sheet = .note(v); selected = [] },
-                             image: { t, r in sheet = .image(t, r); selected = [] }, listen: { v in withAnimation(.snappy) { selected = [] }; auto.stop(); listen(from: v) })
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            } else if speaker.on {
-                ListenBar(speaker: speaker).padding(.bottom, hideNav ? 0 : NavBar.room).transition(.move(edge: .bottom).combined(with: .opacity))
-            } else if auto.on {
-                AutoBar(auto: auto).padding(.bottom, hideNav ? 0 : NavBar.room).transition(.move(edge: .bottom).combined(with: .opacity))
-            }
+            // Only this part is animated: the page itself changes at once.
+            ZStack(alignment: .bottom) { bottom }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .animation(.snappy(duration: 0.2), value: selected.isEmpty).animation(.snappy(duration: 0.2), value: wordSel == nil)
             if let said {
                 Text(said).font(.system(size: 14, weight: .semibold)).foregroundStyle(p.ink).padding(.horizontal, 18).frame(height: 38).glass(p, tint: p.card.opacity(0.5))
                     .frame(maxHeight: .infinity, alignment: .top).padding(.top, 14).transition(.opacity.combined(with: .move(edge: .top))).allowsHitTesting(false)
@@ -120,6 +110,23 @@ struct ReaderView: View {
             Task { try? await Task.sleep(for: .milliseconds(700)); listen() }
         } }
     }
+
+    @ViewBuilder private var bottom: some View {
+        if let ws = wordSel {
+            if !holding {    // out of the way while a finger is picking words
+                WordBar(sel: ws, close: { withAnimation(.snappy) { wordSel = nil } }).transition(rise)
+            }
+        } else if !selected.isEmpty {
+            HighlightBar(verses: selected.sorted(), close: { selected = [] }, more: { v in sheet = .verse(v); selected = [] }, note: { v in sheet = .note(v); selected = [] },
+                         image: { t, r in sheet = .image(t, r); selected = [] }, listen: { v in selected = []; auto.stop(); listen(from: v) })
+                .transition(rise)
+        } else if speaker.on {
+            ListenBar(speaker: speaker).padding(.bottom, hideNav ? 0 : NavBar.room).transition(.move(edge: .bottom).combined(with: .opacity))
+        } else if auto.on {
+            AutoBar(auto: auto).padding(.bottom, hideNav ? 0 : NavBar.room).transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+    private var rise: AnyTransition { .offset(y: 190).combined(with: .opacity) }
 
     private func closeSide() { withAnimation(.snappy) { side = nil; wordMenu = nil } }
     /// Left and right turn the chapter; space goes down a screen, then on to the next chapter.
@@ -311,14 +318,14 @@ struct ReaderView: View {
                 .coordinateSpace(.named("chapter"))
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in wordMenu = nil; wordSel = nil }
                 .background(alignment: .top) { PageFinder { auto.page = $0; pager.view = $0 }.frame(width: 1, height: 1) }
-                .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, wordSel != nil || !selected.isEmpty ? 240 : 140)
+                .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 200)
                 .frame(maxWidth: .infinity)
             }
             .scrollIndicators(.hidden)
             .scrollDisabled(holding)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in onScroll(y) }
             .simultaneousGesture(swipe)
-            .onTapGesture(count: 2) { toggleGod(at: nil) }       // beside or below the verses
+            .onTapGesture { if secondTap(0) { toggleGod(at: nil) } }       // beside or below the verses
             .onAppear { if let v = scrollTo { proxy.scrollTo(row(v), anchor: .center); flashVerse(v); scrollTo = nil } }
             .onChange(of: scrollTo) { _, v in if let v { withAnimation { proxy.scrollTo(row(v), anchor: .center) }; flashVerse(v); scrollTo = nil } }
             .onChange(of: speaker.verse) { _, v in if let v { withAnimation(.easeInOut(duration: 0.5)) { proxy.scrollTo(row(v), anchor: UnitPoint(x: 0.5, y: 0.35)) } } }
@@ -329,13 +336,22 @@ struct ReaderView: View {
     private func tap(_ v: Int) {
         if holding || Date().timeIntervalSince(pressedAt) < 0.4 { return }
         if wordMenu != nil || wordSel != nil { withAnimation(.snappy) { wordMenu = nil; wordSel = nil }; return }
-        // the first tap waits a moment, in case it is a double tap; once a verse is picked the rest are picked at once
-        if let t = tapTask { t.cancel(); tapTask = nil; toggleGod(at: v); return }
-        if selected.isEmpty { tapTask = Task { @MainActor in try? await Task.sleep(for: .milliseconds(260)); if !Task.isCancelled { tapTask = nil; pick(v) } } } else { pick(v) }
+        // a verse is picked at once; if a second tap follows straight after the first, it was a double tap
+        if secondTap(v) { toggleGod(at: v) } else { pick(v) }
     }
-    private func pick(_ v: Int) { withAnimation(.snappy(duration: 0.22)) { if selected.contains(v) { selected.remove(v) } else { selected.insert(v) } }
-        UISelectionFeedbackGenerator().selectionChanged()
-        if selected.contains(v) { Task { @MainActor in try? await Task.sleep(for: .milliseconds(60)); clear(v) } }
+    /// The second of two quick taps in the same place (0 = not on a verse).
+    private func secondTap(_ v: Int) -> Bool {
+        if let l = lastTap, l.v == v, Date().timeIntervalSince(l.at) < 0.3, selected.isEmpty || selected == [v] { lastTap = nil; return true }
+        lastTap = (v, Date()); return false
+    }
+    private static let tick = UISelectionFeedbackGenerator()
+    private func pick(_ v: Int) {
+        let first = selected.isEmpty
+        if selected.contains(v) { selected.remove(v); return }
+        selected.insert(v); Self.tick.selectionChanged()
+        let k = Extras.Key(ver: m.version, b: m.book, c: m.chapter, v: selected.min() ?? v)
+        Task { await Extras.get(k) }
+        Task { @MainActor in try? await Task.sleep(for: .milliseconds(first ? 310 : 60)); clear(v) }       // not while a double tap is still possible
     }
     /// Move the page up if the panel would cover the verse just picked.
     private func clear(_ v: Int) {
@@ -372,7 +388,9 @@ struct ReaderView: View {
     private func ready() async {
         try? await Task.sleep(for: .milliseconds(450)); if Task.isCancelled { return }
         let v = m.version, st = style, near = [m.next(1), m.next(-1)].compactMap { $0 }
-        await Task.detached(priority: .utility) { for (b, c) in near { _ = Pages.get(v, b, c, st) } }.value
+        await Task.detached(priority: .utility) { for (b, c) in near { _ = Pages.get(v, b, c, st) }; _ = Bible.xrefs.count }.value
+        try? await Task.sleep(for: .milliseconds(600)); if Task.isCancelled { return }      // still here: get the other versions of this chapter too
+        Extras.warm(m.book, m.chapter)
     }
     private func wordFills(_ raw: String, _ mk: Mark?) -> [Int: Color] {
         guard let ws = mk?.words, !ws.isEmpty else { return [:] }

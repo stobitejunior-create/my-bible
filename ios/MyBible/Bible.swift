@@ -34,11 +34,15 @@ enum Bible {
     private static var cache: [String: [[[String]]]] = [:]
     private static let lock = NSLock()
     static func text(_ v: String) -> [[[String]]] {
-        lock.lock(); defer { lock.unlock() }
-        if let t = cache[v] { return t }
-        let t = (load(v) as? [[[String]]]) ?? []
-        cache[v] = t; return t
+        if let t = loaded(v) { return t }
+        return reading.withLock {       // one at a time, but versions already read in never wait for it
+            if let t = loaded(v) { return t }
+            let t = (load(v) as? [[[String]]]) ?? []
+            lock.withLock { cache[v] = t }; return t
+        }
     }
+    private static let reading = NSLock()
+    static func loaded(_ v: String) -> [[[String]]]? { lock.withLock { cache[v] } }
     private static let counts = [50, 40, 27, 36, 34, 24, 21, 4, 31, 24, 22, 25, 29, 36, 10, 13, 10, 42, 150, 31, 12, 8, 66, 52, 5, 48, 12, 14, 3, 9, 1, 4, 7, 3, 3, 3, 2, 14, 4, 28, 16, 24, 21, 28, 16, 16, 13, 6, 6, 4, 4, 5, 3, 6, 4, 3, 1, 13, 5, 5, 3, 5, 1, 1, 1, 22]
     static func chapters(_ b: Int) -> Int { counts[safe: b] ?? 1 }
     static func chapter(_ v: String, _ b: Int, _ c: Int) -> [String] { text(v)[safe: b]?[safe: c] ?? [] }
@@ -49,10 +53,11 @@ enum Bible {
     /// Cross references: [book][chapter][verse] → "b.c.v b.c.v-v …" (1-based chapters and verses)
     static let xrefs: [[[String]]] = (load("xref") as? [[[String]]]) ?? []
 
-    static func load(_ name: String) -> Any? {
+    static func load(_ name: String) -> Any? { raw(name).flatMap { try? JSONSerialization.jsonObject(with: $0) } }
+    static func raw(_ name: String) -> Data? {
         guard let u = Bundle.main.url(forResource: name, withExtension: "json.z") ?? Bundle.main.url(forResource: name, withExtension: "json.z", subdirectory: "Bibles") ?? Bundle.main.url(forResource: name, withExtension: "json.z", subdirectory: "Imported"),
               let z = try? Data(contentsOf: u), let d = try? (z as NSData).decompressed(using: .zlib) as Data else { return nil }
-        return try? JSONSerialization.jsonObject(with: d)
+        return d
     }
 
     // MARK: references

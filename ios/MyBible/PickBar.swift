@@ -16,6 +16,8 @@ struct PickPanel<Tiles: View>: View {
     @AppStorage("recentColors") private var recent = "g b y"
     @State private var all = false
     @State private var dy: CGFloat = 0
+    @State private var live = false       // the second tap of a double tap goes to the page, not to a button that just came up under it
+    @State private var opened = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -37,11 +39,14 @@ struct PickPanel<Tiles: View>: View {
         .shadow(color: .black.opacity(p.dark ? 0.45 : 0.16), radius: 22, y: 4)
         .contentShape(shape)
         .gesture(UpDown { y, done in
+            if opened { if done { opened = false }; return }
+            if y < -30, let up { opened = true; up(); return }       // don't wait for the finger to lift
             if !done { dy = y < 0 ? (up == nil ? y / 5 : y / 2) : y; return }
-            if y < -36, let up { up() } else if y > 44 { close() }
+            if y > 44 { close() }
             withAnimation(.snappy) { dy = 0 }
         })
         .offset(y: dy)
+        .allowsHitTesting(live).task { try? await Task.sleep(for: .milliseconds(300)); live = true }
         .padding(.horizontal, 8).padding(.bottom, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .ignoresSafeArea(.container, edges: .bottom)

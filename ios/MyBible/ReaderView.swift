@@ -383,7 +383,7 @@ struct ReaderView: View {
         case .history: SpotsView(title: "History", bookmarks: false) { b, c, v in open(b, c, verse: v) }
         case .sync: SyncView()
         case .icloud: CloudView()
-        case .strongs(let w, let id): StrongsView(word: w, id: id, highlight: wordMenu == nil ? nil : highlightHeld) { b, c, v in open(b, c, verse: v) }.presentationDetents([.medium, .large])
+        case .strongs(let w, let id): StrongsView(word: w, id: id, highlight: wordMenu == nil ? nil : highlightHeld) { b, c, v in open(b, c, verse: v) }.presentationDetents(UIDevice.current.userInterfaceIdiom == .phone ? [.fraction(0.7), .large] : [.large])
         case .image(let t, let r): VerseImageSheet(text: t, ref: r)
         }
     }

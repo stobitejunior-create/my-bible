@@ -20,6 +20,7 @@ struct ShepherdView: View {
     @State private var praying = false
     @State private var rhythm = false
     @State private var ticking: Set<String> = []     // just ticked: shown filled for a moment before it leaves the list
+    @State private var pick: Date? = nil             // the day tapped in the week strip
     @State private var day = ShepherdView.lastSunday()
 
     static func lastSunday() -> Date {
@@ -53,6 +54,7 @@ struct ShepherdView: View {
             .fullScreenCover(isPresented: $praying) { PrayerTime(list: m.flock.toPray).carry(m, p) }
         }
         .tint(p.accent)
+        .onAppear { if UserDefaults.standard.bool(forKey: "openPerson"), path.isEmpty, let x = m.flock.here.first { path = [x.id] } }      // a launch argument only, like openPart
     }
     private func page(@ViewBuilder _ c: () -> some View) -> some View {
         ScrollView { VStack(alignment: .leading, spacing: 22) { c() }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 24).frame(maxWidth: 680).frame(maxWidth: .infinity) }
@@ -78,18 +80,19 @@ struct ShepherdView: View {
         let late = jobs.filter { $0.due < now }, today = jobs.filter { $0.due == now }, work = { (l: [Job]) in l.filter { $0.duty != .pray } }
         let soon = work(jobs.filter { $0.due > now && $0.due < week }), births = f.here.compactMap { x in Birthday.next(x.birthday).map { (x, $0) } }.filter { $0.1 < week }.sorted { $0.1 < $1.1 }
         let cake = births.filter { c.isDateInToday($0.1) }, cakes = births.filter { !c.isDateInToday($0.1) }
-        let prayed = (f.here + [f.me]).filter { f.prayedToday($0.id) }
+        let prayed = f.here.filter { f.prayedToday($0.id) }
         let did = f.here.flatMap { f.logs[$0.id] ?? [] }.filter { LogKind.of($0.kind).contact && c.isDateInToday(Date(ms: $0.at)) }.sorted { $0.at > $1.at }
-        let missing = f.missing
+        let missing = f.missing, visits = did.filter { LogKind.of($0.kind).visit }.count
+        let rings = Duty.allCases.map { d in (d: d, done: d == .pray ? prayed.count : d == .visit ? visits : did.count - visits, left: (late + today).filter { $0.duty == d }.count) }
         return ScrollViewReader { proxy in
             page {
-                hero(done: did.count + prayed.count, late: late.count, today: today.count, soon: soon.count + cakes.count) { id in withAnimation { proxy.scrollTo(id, anchor: .top) } }
+                hero(rings: rings, late: late.count, today: today.count, soon: soon.count + cakes.count) { id in withAnimation { proxy.scrollTo(id, anchor: .top) } }
                 if f.here.isEmpty { welcome }
-                if !work(late).isEmpty { group("Past due", work(late).count, late: true) { rows(work(late)) { row($0, f) } }.id("late") }
+                if !work(late).isEmpty { group("Past due", work(late).count, late: true) { rows(work(late), f) }.id("late") }
                 if !f.here.isEmpty {
                     group("Today", work(today).count) {
                         ForEach(cake, id: \.0.id) { b in line(b.0, "Birthday today", "gift.fill", p.accent) { if !b.0.digits.isEmpty { round("message.fill", "Message \(b.0.name)") { open("sms:", b.0) } } } }
-                        rows(work(today)) { row($0, f) }
+                        rows(work(today), f)
                         if work(today).isEmpty && cake.isEmpty { note(work(late).isEmpty ? "No one to follow up or visit today." : "Nothing new today. Catch up on what’s past due.") }
                     }.id("today")
                 }
@@ -102,31 +105,26 @@ struct ShepherdView: View {
                         }
                     }
                 }
-                if !soon.isEmpty || !cakes.isEmpty {
-                    group("Next 7 days", soon.count + cakes.count) {
-                        rows(soon) { row($0, f) }
-                        ForEach(cakes, id: \.0.id) { b in line(b.0, "Birthday \(b.1.day)", "gift.fill", p.muted) { EmptyView() } }
-                    }.id("soon")
-                }
+                if !f.here.isEmpty { ahead(f, now, soon, cakes).id("soon") }
                 if !f.here.isEmpty { everyone(f) }
             }
         }
     }
-    private func hero(done: Int, late: Int, today: Int, soon: Int, _ go: @escaping (String) -> Void) -> some View {
-        let left = late + today, all = left + done
-        return VStack(spacing: 18) {
-            HStack(spacing: 18) {
-                ZStack {
-                    Circle().stroke(p.ink.opacity(0.09), lineWidth: 9)
-                    Circle().trim(from: 0, to: all == 0 ? 0 : CGFloat(done) / CGFloat(all)).stroke(p.accent.gradient, style: StrokeStyle(lineWidth: 9, lineCap: .round)).rotationEffect(.degrees(-90))
-                    if left == 0 && all > 0 { Image(systemName: "checkmark").font(.system(size: 26, weight: .bold)).foregroundStyle(p.accent) }
-                    else { VStack(spacing: -1) { Text("\(done)").font(.system(size: 24, weight: .semibold)).monospacedDigit().foregroundStyle(p.ink).contentTransition(.numericText()); Text("of \(all)").font(.system(size: 12)).foregroundStyle(p.muted).contentTransition(.numericText()) } }
-                }.frame(width: 82, height: 82).accessibilityElement().accessibilityLabel("\(done) of \(all) done today")
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(Date().formatted(.dateTime.weekday(.wide).day().month(.wide))).font(.system(size: 14)).foregroundStyle(p.muted)
-                    Text(left == 0 ? (done > 0 ? "All done for today" : "Nothing due today") : left == 1 ? "1 thing to do" : "\(left) things to do").font(.system(size: 25, weight: .semibold)).foregroundStyle(p.ink).lineLimit(2).minimumScaleFactor(0.8).contentTransition(.numericText())
+    /// Today at a glance: a ring each for following up, visiting and praying.
+    private func hero(rings: [(d: Duty, done: Int, left: Int)], late: Int, today: Int, soon: Int, _ go: @escaping (String) -> Void) -> some View {
+        let left = late + today, done = rings.reduce(0) { $0 + $1.done }
+        return VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(Date().formatted(.dateTime.weekday(.wide).day().month(.wide))).font(.system(size: 15)).foregroundStyle(p.muted)
+                Text(left == 0 ? (done > 0 ? "All done for today" : "Nothing due today") : left == 1 ? "1 thing to do" : "\(left) things to do").font(.system(size: 30, weight: .bold)).foregroundStyle(p.ink).lineLimit(1).minimumScaleFactor(0.8).contentTransition(.numericText())
+            }
+            HStack(spacing: 22) {
+                ZStack { ForEach(rings, id: \.d) { r in Ring(full: r.done + r.left == 0 ? 0 : Double(r.done) / Double(r.done + r.left), color: r.d.color(p), width: 11).padding(CGFloat(r.d.at) * 14) } }.frame(width: 118, height: 118)
+                VStack(alignment: .leading, spacing: 11) {
+                    ForEach(rings, id: \.d) { r in
+                        HStack(spacing: 9) { Image(systemName: r.d.icon).font(.system(size: 13)).foregroundStyle(r.d.color(p)).frame(width: 20); Text(r.d.name).font(.system(size: 15.5)).foregroundStyle(p.ink); Spacer(minLength: 4); Text(r.done + r.left == 0 ? "–" : "\(r.done) of \(r.done + r.left)").font(.system(size: 15.5, weight: .semibold)).monospacedDigit().foregroundStyle(r.done + r.left == 0 ? p.faint : p.ink).contentTransition(.numericText()) }.accessibilityElement(children: .combine)
+                    }
                 }
-                Spacer(minLength: 0)
             }
             HStack(spacing: 8) {
                 stat("Past due", late, late > 0 ? p.red : p.faint) { go(late > 0 ? "late" : "today") }
@@ -141,13 +139,18 @@ struct ShepherdView: View {
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 13).padding(.vertical, 10).background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(c == p.red ? p.red.opacity(0.1) : p.ink.opacity(0.045))).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityElement(children: .combine)
     }
-    private func rows(_ l: [Job], @ViewBuilder _ r: @escaping (Job) -> some View) -> some View { ForEach(l) { r($0) } }
-    private func row(_ j: Job, _ f: Flock) -> some View {
+    /// Someone with two things due is shown once, with both under their name.
+    private func rows(_ l: [Job], _ f: Flock) -> some View {
+        var order: [String] = []; for j in l where !order.contains(j.x.id) { order.append(j.x.id) }
+        let by = Dictionary(grouping: l, by: \.x.id), all = order.flatMap { by[$0] ?? [] }, first = Set(order.compactMap { by[$0]?.first?.id })
+        return ForEach(all) { row($0, f, lead: first.contains($0.id)) }
+    }
+    private func row(_ j: Job, _ f: Flock, lead: Bool) -> some View {
         let x = j.x, on = ticking.contains(j.id), now = Calendar.current.startOfDay(for: Date()), planned = j.duty == .visit && x.visitOn > 0
         let when = j.due < now ? j.lateText : j.due == now ? (planned ? Date(ms: x.visitOn).formatted(date: .omitted, time: .shortened) : f.last(x, j.duty).map { "last " + Date(ms: $0).ago } ?? "first time") : planned ? Date(ms: x.visitOn).when : j.due.day
-        return line(x, "\(j.duty.name) · \(when)", j.duty.icon, j.due < now ? p.red : p.muted) {
+        return line(x, "\(j.duty.name) · \(when)", j.duty.icon, j.due < now ? p.red : p.muted, tint: j.duty.color(p), lead: lead) {
             Menu { actions(j) } label: { Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold)).foregroundStyle(p.faint).frame(width: 34, height: 44).contentShape(Rectangle()) }.accessibilityLabel("More for \(x.name)")
-            Button { tick(j) } label: { Tick(on: on) }.buttonStyle(.plain).accessibilityLabel("\(j.duty.done) \(x.name)")
+            Button { tick(j) } label: { Tick(on: on, color: j.duty.color(p)) }.buttonStyle(.plain).accessibilityLabel("\(j.duty.done) \(x.name)")
         }
         .contextMenu { actions(j) }
         .transition(.asymmetric(insertion: .opacity, removal: .move(edge: .trailing).combined(with: .opacity)))
@@ -173,20 +176,20 @@ struct ShepherdView: View {
     }
     private func open(_ scheme: String, _ x: Person) { if let u = URL(string: scheme + x.digits) { openURL(u) } }
     /// One person in a list: photo with a small badge, name, a line, and what you can do.
-    private func line(_ x: Person, _ t: String, _ icon: String, _ c: Color, @ViewBuilder _ end: () -> some View) -> some View {
+    private func line(_ x: Person, _ t: String, _ icon: String, _ c: Color, tint: Color? = nil, lead: Bool = true, @ViewBuilder _ end: () -> some View) -> some View {
         HStack(spacing: 4) {
             Button { path.append(x.id) } label: {
                 HStack(spacing: 12) {
-                    Avatar(x: x, size: 46)
+                    if lead { Avatar(x: x, size: 50) } else { Color.clear.frame(width: 50, height: 20) }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(x.name).font(.system(size: 16.5, weight: .medium)).foregroundStyle(p.ink).lineLimit(1)
-                        HStack(spacing: 5) { Image(systemName: icon).font(.system(size: 10.5)); Text(t).font(.system(size: 13.5)).lineLimit(1).minimumScaleFactor(0.85) }.foregroundStyle(c)
+                        if lead { Text(x.name).font(.system(size: 17, weight: .semibold)).foregroundStyle(p.ink).lineLimit(1) }
+                        HStack(spacing: 6) { Image(systemName: icon).font(.system(size: 11)).foregroundStyle(tint ?? c); Text(t).font(.system(size: 13.5)).lineLimit(1).minimumScaleFactor(0.85) }.foregroundStyle(c)
                     }
                     Spacer(minLength: 0)
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
             end()
-        }.padding(.leading, 14).padding(.trailing, 12).padding(.vertical, 8)
+        }.padding(.leading, 14).padding(.trailing, 12).padding(.top, lead ? 8 : 0).padding(.bottom, lead ? 8 : 6)
     }
     private func round(_ icon: String, _ say: String, _ go: @escaping () -> Void) -> some View {
         Button(action: go) { Image(systemName: icon).font(.system(size: 14)).foregroundStyle(p.accent).frame(width: 36, height: 36).background(Circle().fill(p.accent.opacity(0.13))) }.buttonStyle(.plain).accessibilityLabel(say)
@@ -196,7 +199,7 @@ struct ShepherdView: View {
         let k = LogKind.of(l.kind), next = f.due(x, k.visit ? .visit : .reach)
         return line(x, k.name + (next.map { $0 > Date() ? " · next \($0.day)" : "" } ?? ""), k.icon, p.muted) {
             round("square.and.pencil", "Write about it") { logging = l }
-            Button { withAnimation(.snappy) { m.untick(l) } } label: { Tick(on: true) }.buttonStyle(.plain).accessibilityLabel("Take back: \(k.name) \(x.name)")
+            Button { withAnimation(.snappy) { m.untick(l) } } label: { Tick(on: true, color: k.color(p)) }.buttonStyle(.plain).accessibilityLabel("Take back: \(k.name) \(x.name)")
         }
     }
     /// Everyone to pray for now, as faces: tap one when you have prayed.
@@ -213,7 +216,7 @@ struct ShepherdView: View {
                         }.padding(.horizontal, 16)
                     }
                     if l.isEmpty { Text("You’ve prayed for everyone who was due.").font(.system(size: 14)).foregroundStyle(p.muted).padding(.horizontal, 16) }
-                    else { Button { praying = true } label: { Text("Start praying").font(.system(size: 16, weight: .semibold)).foregroundStyle(.white).frame(maxWidth: .infinity).frame(height: 48).background(Capsule().fill(p.accent)) }.buttonStyle(.plain).padding(.horizontal, 14) }
+                    else { Button { praying = true } label: { Text("Start praying").font(.system(size: 16, weight: .semibold)).foregroundStyle(.white).frame(maxWidth: .infinity).frame(height: 50).background(Capsule().fill(Duty.pray.color(p))) }.buttonStyle(Press()).padding(.horizontal, 14) }
                 }.padding(.top, 16).padding(.bottom, 14).pane(p, RoundedRectangle(cornerRadius: 26, style: .continuous))
             }
         }
@@ -221,11 +224,33 @@ struct ShepherdView: View {
     private func face(_ x: Person, _ t: String, _ c: Color, on: Bool) -> some View {
         Button { withAnimation(.snappy) { m.togglePrayed(x.id) } } label: {
             VStack(spacing: 5) {
-                Avatar(x: x, size: 58).opacity(on ? 0.55 : 1).overlay(alignment: .bottomTrailing) { Image(systemName: on ? "checkmark" : "heart.fill").font(.system(size: 10, weight: .bold)).foregroundStyle(on ? .white : p.accent).frame(width: 22, height: 22).background(Circle().fill(on ? p.accent : p.card)).offset(x: 3, y: 2) }
+                Avatar(x: x, size: 58).opacity(on ? 0.55 : 1).overlay(alignment: .bottomTrailing) { Image(systemName: on ? "checkmark" : "heart.fill").font(.system(size: 10, weight: .bold)).foregroundStyle(on ? .white : Duty.pray.color(p)).frame(width: 22, height: 22).background(Circle().fill(on ? Duty.pray.color(p) : p.card)).offset(x: 3, y: 2) }
                 Text(x.isMe ? "Me" : x.first).font(.system(size: 13, weight: .medium)).foregroundStyle(p.ink).lineLimit(1)
                 Text(t).font(.system(size: 11)).foregroundStyle(c).lineLimit(1).minimumScaleFactor(0.8)
             }.frame(width: 72).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(on ? "Prayed for \(x.name) today" : "Mark \(x.name) as prayed for, \(t)")
+    }
+    /// The next 7 days: dots show what falls on each; tap a day to see only that one.
+    private func ahead(_ f: Flock, _ now: Date, _ soon: [Job], _ cakes: [(Person, Date)]) -> some View {
+        let c = Calendar.current, days = (1...7).compactMap { c.date(byAdding: .day, value: $0, to: now) }, at = pick.flatMap { d in days.first { $0 == d } }
+        let jobs = soon.filter { at == nil || $0.due == at }, births = cakes.filter { b in at.map { c.isDate(b.1, inSameDayAs: $0) } ?? true }
+        return group("Next 7 days", soon.count + cakes.count) {
+            HStack(spacing: 4) {
+                ForEach(days, id: \.self) { d in
+                    let on = d == at, has = soon.filter { $0.due == d }, cake = cakes.contains { c.isDate($0.1, inSameDayAs: d) }
+                    Button { withAnimation(.snappy) { pick = on ? nil : d } } label: {
+                        VStack(spacing: 5) {
+                            Text(d.formatted(.dateTime.weekday(.abbreviated))).font(.system(size: 11.5)).foregroundStyle(on ? .white : p.muted)
+                            Text(d.formatted(.dateTime.day())).font(.system(size: 18, weight: .semibold)).monospacedDigit().foregroundStyle(on ? .white : has.isEmpty && !cake ? p.faint : p.ink)
+                            HStack(spacing: 3) { ForEach(Duty.allCases.filter { k in has.contains { $0.duty == k } }) { k in Circle().fill(on ? .white : k.color(p)).frame(width: 6, height: 6) }; if cake { Image(systemName: "gift.fill").font(.system(size: 8)).foregroundStyle(on ? .white : p.muted) } }.frame(height: 8)
+                        }.frame(maxWidth: .infinity).frame(height: 70).background { if on { RoundedRectangle(cornerRadius: 18, style: .continuous).fill(p.accent) } }.contentShape(Rectangle())
+                    }.buttonStyle(Press()).accessibilityLabel("\(d.day), \(has.count + (cake ? 1 : 0)) due").accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }.padding(.horizontal, 10).padding(.vertical, 6)
+            rows(jobs, f)
+            ForEach(births, id: \.0.id) { b in line(b.0, "Birthday \(b.1.day)", "gift.fill", p.muted) { EmptyView() } }
+            if jobs.isEmpty && births.isEmpty { note(at == nil ? "Nothing coming up." : "Nothing on this day.") }
+        }
     }
     /// What you set for everyone, one tap from changing it.
     private func everyone(_ f: Flock) -> some View {
@@ -234,7 +259,7 @@ struct ShepherdView: View {
             Button { rhythm = true } label: {
                 HStack(spacing: 12) {
                     ForEach(Duty.allCases) { d in
-                        VStack(alignment: .leading, spacing: 4) { Label(d.name, systemImage: d.icon).labelStyle(.titleAndIcon).font(.system(size: 12.5)).foregroundStyle(p.muted); Text(Every.name(f.me.defs[d.at])).font(.system(size: 14.5, weight: .medium)).foregroundStyle(p.ink).lineLimit(1).minimumScaleFactor(0.7) }.frame(maxWidth: .infinity, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 4) { HStack(spacing: 5) { Image(systemName: d.icon).font(.system(size: 11)).foregroundStyle(d.color(p)); Text(d.name).font(.system(size: 12.5)).foregroundStyle(p.muted) }; Text(Every.name(f.me.defs[d.at])).font(.system(size: 14.5, weight: .medium)).foregroundStyle(p.ink).lineLimit(1).minimumScaleFactor(0.7) }.frame(maxWidth: .infinity, alignment: .leading)
                     }
                     Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(p.faint)
                 }.padding(16).pane(p, RoundedRectangle(cornerRadius: 26, style: .continuous)).contentShape(Rectangle())
@@ -271,59 +296,56 @@ struct ShepherdView: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
                 ForEach(l) { x in
                     let j = due[x.id]?.first
-                    Button { path.append(x.id) } label: { PersonTile(x: x, line: j.map { "\($0.duty.name) · " + ($0.late > 0 ? $0.lateText : "today") } ?? (f.church(x).last == nil ? x.group : "Church · " + f.church(x).often.lowercased()), due: j != nil) }.buttonStyle(.plain)
+                    Button { path.append(x.id) } label: { PersonTile(x: x, line: j.map { "\($0.duty.name) · " + ($0.late > 0 ? $0.lateText : "today") } ?? (f.church(x).of == 0 ? x.group : "Church · " + f.church(x).often.lowercased()), due: j != nil) }.buttonStyle(Press())
                 }
             }
-            if q.isEmpty && filter == "all" { group("Myself") { line(f.me, "My own walk with Christ", "leaf.fill", p.muted) { Button { withAnimation(.snappy) { m.togglePrayed("me") } } label: { Tick(on: f.prayedToday("me"), icon: "heart") }.buttonStyle(.plain).accessibilityLabel("Prayed today") } } }
         }
     }
 
     // MARK: the church register
     private func church(_ f: Flock) -> some View {
-        let all = f.here + [f.me], came = all.filter { f.cameOn($0.id, day) }.count, cal = Flock.cal
-        let sundays = (0..<8).compactMap { cal.date(byAdding: .day, value: -7 * $0, to: Self.lastSunday()) }
-        let weeks = Flock.weeks(12), counts = weeks.map { w in all.filter { x in (f.logs[x.id] ?? []).contains { $0.kind == "church" && Flock.week(Date(ms: $0.at)) == w } }.count }, top = max(1, counts.max() ?? 1)
+        let all = f.here, cal = Flock.cal, now = Dictionary(uniqueKeysWithValues: all.map { ($0.id, f.mark($0.id, day)) }), left = all.filter { now[$0.id] == .some(nil) }
+        let count = { (k: Attend) in all.filter { now[$0.id] == .some(k) }.count }, stats = Dictionary(uniqueKeysWithValues: all.map { ($0.id, f.church($0)) })
+        let sundays = (0..<12).compactMap { cal.date(byAdding: .day, value: -7 * $0, to: Self.lastSunday()) }
         return page {
-            VStack(alignment: .leading, spacing: 12) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(sundays, id: \.self) { d in
-                            let on = cal.isDate(d, inSameDayAs: day), n = all.filter { f.cameOn($0.id, d) }.count
-                            Button { withAnimation(.snappy) { day = d } } label: {
-                                VStack(spacing: 1) { Text(d.formatted(.dateTime.month(.abbreviated))).font(.system(size: 11.5, weight: .medium)).opacity(0.75); Text(d.formatted(.dateTime.day())).font(.system(size: 21, weight: .semibold)).monospacedDigit(); Text(n == 0 ? "–" : "\(n) came").font(.system(size: 11)).opacity(0.75) }
-                                    .foregroundStyle(on ? .white : p.ink).frame(width: 62, height: 74).background { if on { RoundedRectangle(cornerRadius: 20, style: .continuous).fill(p.accent) } }.pane(p, RoundedRectangle(cornerRadius: 20, style: .continuous))
-                            }.buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityAddTraits(on ? .isSelected : [])
-                        }
-                    }.padding(1)
+            if all.isEmpty { welcome } else {
+                VStack(alignment: .leading, spacing: 12) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(sundays, id: \.self) { d in
+                                let on = cal.isDate(d, inSameDayAs: day), n = all.filter { f.mark($0.id, d) == .came }.count, any = all.contains { f.mark($0.id, d) != nil }
+                                Button { withAnimation(.snappy) { day = d } } label: {
+                                    VStack(spacing: 1) { Text(d.formatted(.dateTime.month(.abbreviated))).font(.system(size: 12, weight: .medium)).opacity(0.8); Text(d.formatted(.dateTime.day())).font(.system(size: 22, weight: .semibold)).monospacedDigit(); Text(any ? "\(n) came" : "–").font(.system(size: 11.5)).opacity(0.8) }
+                                        .foregroundStyle(on ? .white : p.ink).frame(width: 64, height: 78).background { if on { RoundedRectangle(cornerRadius: 22, style: .continuous).fill(p.accent) } }.pane(p, RoundedRectangle(cornerRadius: 22, style: .continuous))
+                                }.buttonStyle(Press()).accessibilityElement(children: .combine).accessibilityAddTraits(on ? .isSelected : [])
+                            }
+                        }.padding(.horizontal, 16).padding(.vertical, 1)
+                    }.padding(.horizontal, -16)
+                    DatePicker("Another day", selection: $day, in: ...Date(), displayedComponents: .date).font(.system(size: 15)).foregroundStyle(p.ink).padding(.leading, 18).padding(.trailing, 9).frame(height: 50).pane(p, Capsule())
                 }
-                DatePicker("Another day", selection: $day, in: ...Date(), displayedComponents: .date).font(.system(size: 15)).foregroundStyle(p.ink).padding(.leading, 16).padding(.trailing, 8).frame(height: 50).pane(p, Capsule())
-            }
-            VStack(alignment: .leading, spacing: 10) {
-                HStack { heading("Who came?"); Spacer(); Text("\(came) of \(all.count)").font(.system(size: 16, weight: .semibold)).monospacedDigit().foregroundStyle(p.accent).contentTransition(.numericText()).padding(.trailing, 6) }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 8)], spacing: 16) {
+                VStack(spacing: 12) {
+                    HStack(spacing: 8) { Fact(n: "\(count(.came))", t: "Came", color: Attend.came.color(p)); Fact(n: "\(count(.absent))", t: "Absent", color: Attend.absent.color(p)); Fact(n: "\(count(.excused))", t: "Good reason"); Fact(n: "\(left.count)", t: "Not marked", color: p.muted) }
+                    if !left.isEmpty && left.count < all.count { Button { withAnimation(.snappy) { for x in left { m.mark(x.id, day, .absent) } } } label: { Text(left.count == 1 ? "Mark the last one absent" : "Mark the other \(left.count) absent").font(.system(size: 15, weight: .semibold)).foregroundStyle(Attend.absent.color(p)).frame(maxWidth: .infinity).frame(height: 44).background(Capsule().fill(Attend.absent.color(p).opacity(0.12))) }.buttonStyle(Press()) }
+                }.padding(14).pane(p, RoundedRectangle(cornerRadius: 26, style: .continuous))
+                VStack(spacing: 10) {
                     ForEach(all) { x in
-                        let on = f.cameOn(x.id, day)
-                        Button { withAnimation(.snappy) { m.toggleChurch(x.id, day) } } label: {
-                            VStack(spacing: 6) {
-                                Avatar(x: x, size: 62).opacity(on ? 1 : 0.5).padding(3).overlay { Circle().strokeBorder(on ? p.accent : .clear, lineWidth: 2.5) }
-                                    .overlay(alignment: .bottomTrailing) { if on { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(.white).frame(width: 23, height: 23).background(Circle().fill(p.accent)) } }
-                                Text(x.isMe ? "Me" : x.first).font(.system(size: 13, weight: .medium)).foregroundStyle(on ? p.ink : p.muted).lineLimit(1)
-                            }.contentShape(Rectangle())
-                        }.buttonStyle(.plain).accessibilityLabel(x.name).accessibilityAddTraits(on ? .isSelected : [])
+                        let c = stats[x.id] ?? Flock.Church(), k = now[x.id] ?? nil
+                        VStack(spacing: 12) {
+                            HStack(spacing: 12) {
+                                Button { path.append(x.id) } label: {
+                                    HStack(spacing: 12) {
+                                        Avatar(x: x, size: 48)
+                                        VStack(alignment: .leading, spacing: 2) { Text(x.name).font(.system(size: 17, weight: .semibold)).foregroundStyle(p.ink).lineLimit(1).minimumScaleFactor(0.85); Text(k == .excused ? (f.marked(x.id, day).first?.text ?? "").ifEmpty("Good reason") : c.often + (c.of >= 3 ? " · \(c.rate ?? 0)%" : "")).font(.system(size: 13.5)).foregroundStyle(p.muted).lineLimit(1).minimumScaleFactor(0.8) }
+                                        Spacer(minLength: 0)
+                                    }.contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                                MarkButtons(x: x, day: day, now: k)
+                            }
+                            HStack(spacing: 5) { ForEach(c.weeks.suffix(16), id: \.week) { Week(mark: $0.mark, r: 5, icon: false) } }.accessibilityElement().accessibilityLabel("Came \(c.came), absent \(c.absent), good reason \(c.excused)")
+                        }.padding(14).pane(p, RoundedRectangle(cornerRadius: 26, style: .continuous))
                     }
-                }.padding(.vertical, 18).padding(.horizontal, 10).pane(p, RoundedRectangle(cornerRadius: 26, style: .continuous))
-            }
-            VStack(alignment: .leading, spacing: 10) {
-                heading("Last 12 weeks")
-                HStack(alignment: .bottom, spacing: 6) {
-                    ForEach(weeks.indices, id: \.self) { i in
-                        VStack(spacing: 4) {
-                            Text(counts[i] > 0 ? "\(counts[i])" : " ").font(.system(size: 11, weight: .medium)).foregroundStyle(p.muted)
-                            RoundedRectangle(cornerRadius: 5).fill(counts[i] > 0 ? p.accent : p.ink.opacity(0.08)).frame(height: max(4, 80 * CGFloat(counts[i]) / CGFloat(top)))
-                            Text((cal.date(byAdding: .day, value: 6, to: weeks[i]) ?? weeks[i]).formatted(.dateTime.day())).font(.system(size: 10.5)).foregroundStyle(p.faint)
-                        }.frame(maxWidth: .infinity)
-                    }
-                }.frame(height: 120, alignment: .bottom).padding(16).pane(p, RoundedRectangle(cornerRadius: 26, style: .continuous))
+                    HStack(spacing: 14) { ForEach(Attend.allCases, id: \.self) { k in HStack(spacing: 5) { Week(mark: k, r: 3, icon: false).frame(width: 12, height: 12); Text(k.name) } }; Spacer(); Text("Last 16 weeks") }.font(.system(size: 12.5)).foregroundStyle(p.muted).padding(.horizontal, 8).padding(.top, 2)
+                }
             }
         }
     }
@@ -332,10 +354,10 @@ struct ShepherdView: View {
 /// The round tick used everywhere in Shepherding.
 struct Tick: View {
     @Environment(\.palette) private var p
-    let on: Bool; var icon = "checkmark"
+    let on: Bool; var icon = "checkmark"; var color: Color? = nil
     var body: some View {
         ZStack {
-            Circle().fill(on ? p.accent : .clear)
+            Circle().fill(on ? color ?? p.accent : .clear)
             Circle().strokeBorder(on ? .clear : p.faint, lineWidth: 1.8)
             Image(systemName: on ? "checkmark" : icon).font(.system(size: 13, weight: .bold)).foregroundStyle(on ? .white : p.faint.opacity(icon == "checkmark" ? 0 : 1))
         }.frame(width: 30, height: 30).scaleEffect(on ? 1.06 : 1).frame(width: 44, height: 44).contentShape(Rectangle())

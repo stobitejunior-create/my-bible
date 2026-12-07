@@ -5,7 +5,7 @@
 //   s-i-<id>  that person's photo {d: 640×800 JPEG in base64, t}
 //   s-q-<id>  prayer request {pid,text,made,answered,how,t}
 //   s-l-<id>  log entry {pid,kind,text,at,t}                                    times are in milliseconds
-// Coming to church is a log entry of kind "church"; the register gives it the id c<yyyymmdd><person> (one a day each).
+// Church is a log entry too: "church" came, "missed" absent, "excused" a good reason (the reason is its text); the register gives it the id c<yyyymmdd><person> (one a day each).
 
 import SwiftUI
 import ContactsUI
@@ -100,6 +100,13 @@ struct Job: Identifiable { let x: Person, duty: Duty, due: Date
     var lateText: String { let n = late, a = n < 14 ? (n, "day") : n < 60 ? (n / 7, "week") : (n / 30, "month"); return "\(a.0) \(a.1)\(a.0 == 1 ? "" : "s") late" }
 }
 
+/// How someone is marked for a service.
+enum Attend: String, CaseIterable { case came = "church", absent = "missed", excused = "excused"
+    var name: String { switch self { case .came: "Came"; case .absent: "Absent"; case .excused: "Good reason" } }
+    var icon: String { switch self { case .came: "checkmark"; case .absent: "xmark"; case .excused: "hand.raised.fill" } }
+    static let reasons = ["Went to another church", "Away or travelling", "Sick", "Working", "Other good reason"]
+}
+
 enum Care {
     static let all: [(id: String, name: String, icon: String)] = [("pray", "Praying for", "heart"), ("follow", "Following up", "phone"), ("grow", "Helping grow", "leaf")]
 }
@@ -112,10 +119,10 @@ struct LogKind { let id: String, name: String, icon: String
     var contact: Bool { ["reached", "called", "messaged", "visited", "met", "study"].contains(id) }
     var visit: Bool { ["visited", "met", "study"].contains(id) }
     static let all = [LogKind(id: "prayed", name: "Prayed", icon: "heart"), LogKind(id: "reached", name: "Followed up", icon: "checkmark.message"), LogKind(id: "called", name: "Called", icon: "phone"), LogKind(id: "messaged", name: "Messaged", icon: "message"),
-        LogKind(id: "visited", name: "Visited", icon: "house"), LogKind(id: "met", name: "Met up", icon: "person.2"), LogKind(id: "church", name: "Came to church", icon: "building.columns"), LogKind(id: "study", name: "Bible study", icon: "book"),
+        LogKind(id: "visited", name: "Visited", icon: "house"), LogKind(id: "met", name: "Met up", icon: "person.2"), LogKind(id: "church", name: "Came to church", icon: "building.columns"), LogKind(id: "missed", name: "Didn’t come to church", icon: "xmark"), LogKind(id: "excused", name: "Good reason, no church", icon: "hand.raised"), LogKind(id: "study", name: "Bible study", icon: "book"),
         LogKind(id: "read", name: "Read the Bible", icon: "book"), LogKind(id: "fasted", name: "Fasted", icon: "sun.horizon"), LogKind(id: "note", name: "Note", icon: "square.and.pencil")]
     static func of(_ id: String) -> LogKind { all.first { $0.id == id } ?? all[all.count - 1] }
-    static func list(me: Bool) -> [LogKind] { all.filter { me ? ["prayed", "read", "fasted", "church", "note"].contains($0.id) : !["read", "fasted"].contains($0.id) } }
+    static func list(me: Bool) -> [LogKind] { all.filter { me ? ["prayed", "read", "fasted", "church", "note"].contains($0.id) : !["read", "fasted", "missed", "excused"].contains($0.id) } }
 }
 
 /// Everything about the people, sorted out once for a screen.
@@ -164,39 +171,43 @@ struct Flock {
         return last(x, d).map { after(n, $0) } ?? after(d == .visit ? min(7, n) : 0, x.made)
     }
     /// Everything with a day, the longest wait first.
-    var jobs: [Job] { (here + [me]).flatMap { x in Duty.allCases.compactMap { d in due(x, d).map { Job(x: x, duty: d, due: $0) } } }.sorted { ($0.due, $0.x.name, $0.duty.at) < ($1.due, $1.x.name, $1.duty.at) } }
-    /// Who to pray for now, the longest wait first, you last.
-    var toPray: [Person] { let l = jobs.filter { $0.duty == .pray && $0.due <= Date() }.map(\.x); return l.filter { !$0.isMe } + l.filter(\.isMe) }
-    /// People who used to come and have missed the last two weeks or more, the longest first.
-    var missing: [Person] { here.map { ($0, church($0)) }.filter { $0.1.last != nil && $0.1.missed >= 2 }.sorted { $0.1.missed > $1.1.missed }.map(\.0) }
+    var jobs: [Job] { here.flatMap { x in Duty.allCases.compactMap { d in due(x, d).map { Job(x: x, duty: d, due: $0) } } }.sorted { ($0.due, $0.x.name, $0.duty.at) < ($1.due, $1.x.name, $1.duty.at) } }
+    /// Who to pray for now, the longest wait first.
+    var toPray: [Person] { jobs.filter { $0.duty == .pray && $0.due <= Date() }.map(\.x) }
+    /// People marked absent two weeks or more since they last came, the longest first.
+    var missing: [Person] { here.map { ($0, church($0).missed) }.filter { $0.1 >= 2 }.sorted { $0.1 > $1.1 }.map(\.0) }
 
     // MARK: church
-    /// Weeks run Monday to Sunday, so a week is judged once its Sunday has gone.
+    /// Weeks run Monday to Sunday. Only what you mark counts: a week with no mark is left out, and so is a good reason.
     static let cal: Calendar = { var c = Calendar(identifier: .gregorian); c.timeZone = .current; c.firstWeekday = 2; c.minimumDaysInFirstWeek = 1; return c }()
     static func week(_ d: Date) -> Date { cal.dateInterval(of: .weekOfYear, for: d)?.start ?? cal.startOfDay(for: d) }
     static func weeks(_ n: Int) -> [Date] { let w = week(Date()); return (0..<n).reversed().compactMap { cal.date(byAdding: .day, value: -7 * $0, to: w) } }
-    struct Church { var dots: [(week: Date, came: Bool?)] = []      // the last 12 weeks, oldest first; nil = before you knew them, or this week still to come
-        var came = 0, of = 0, missed = 0, total = 0; var last: Date? = nil
+    struct Church { var weeks: [(week: Date, mark: Attend?)] = []      // the last 24 weeks, oldest first
+        var came = 0, absent = 0, excused = 0, missed = 0             // missed = absent weeks since they last came
+        var last: Date? = nil
+        var of: Int { came + absent }
+        var rate: Int? { of == 0 ? nil : Int((Double(came) / Double(of) * 100).rounded()) }
         /// How often, in words.
         var often: String {
-            guard last != nil else { return "Hasn’t come yet" }
-            guard of >= 3 else { return came == 1 ? "Came once so far" : "Came \(came) times so far" }
+            guard of >= 3 else { return came > 0 ? (came == 1 ? "Came once so far" : "Came \(came) times so far") : absent + excused > 0 ? "Hasn’t come yet" : "Not marked yet" }
             let r = Double(came) / Double(of)
             return r == 1 ? "Every week" : r >= 0.8 ? "Nearly every week" : r >= 0.5 ? "Most weeks" : r >= 0.25 ? "Some weeks" : r > 0 ? "Now and then" : "Not lately"
         }
     }
     func church(_ x: Person) -> Church {
-        let days = Set((logs[x.id] ?? []).filter { $0.kind == "church" }.map { Self.cal.startOfDay(for: Date(ms: $0.at)) }), came = Set(days.map(Self.week))
-        var c = Church(); c.total = days.count; c.last = days.max()
-        let start = Self.week(min(Date(ms: x.made), days.min() ?? .distantFuture)), now = Self.week(Date())
-        for w in Self.weeks(12) {
-            let on: Bool? = came.contains(w) ? true : w < start || w == now ? nil : false
-            c.dots.append((w, on)); if let on { c.of += 1; if on { c.came += 1 } }
-        }
-        if let l = c.last, !came.contains(now) { c.missed = max(0, (Self.cal.dateComponents([.day], from: Self.week(l), to: now).day ?? 0) / 7 - 1) }
+        var by: [Date: Attend] = [:], c = Church()
+        for l in logs[x.id] ?? [] { if let k = Attend(rawValue: l.kind) {      // two services in a week: coming to one is enough
+            let d = Date(ms: l.at), w = Self.week(d), had = by[w]
+            if had == nil || k == .came || (k == .excused && had == .absent) { by[w] = k }
+            if k == .came { c.last = max(c.last ?? d, d) }
+        } }
+        for w in Self.weeks(24) { let k = by[w]; c.weeks.append((w, k)); if k == .came { c.came += 1 } else if k == .absent { c.absent += 1 } else if k == .excused { c.excused += 1 } }
+        for (_, k) in by.sorted(by: { $0.key > $1.key }) { if k == .came { break }; if k == .absent { c.missed += 1 } }
         return c
     }
-    func cameOn(_ id: String, _ day: Date) -> Bool { (logs[id] ?? []).contains { $0.kind == "church" && Self.cal.isDate(Date(ms: $0.at), inSameDayAs: day) } }
+    private func marks(_ id: String, _ day: Date) -> [LogItem] { (logs[id] ?? []).filter { Attend(rawValue: $0.kind) != nil && Self.cal.isDate(Date(ms: $0.at), inSameDayAs: day) } }
+    func marked(_ id: String, _ day: Date) -> [LogItem] { marks(id, day).sorted { a, _ in a.kind == "church" } }
+    func mark(_ id: String, _ day: Date) -> Attend? { marked(id, day).first.flatMap { Attend(rawValue: $0.kind) } }
 }
 
 /// Birthdays are kept as "yyyy-MM-dd"; the year is 0000 when it isn't known.
@@ -283,13 +294,19 @@ extension AppModel {
         if !x.isMe, !d.on(x) { x.care.insert(d == .pray ? "pray" : "follow") }
         save(x)
     }
-    /// Mark someone as at church on a day, or take it back. An entry you wrote something in becomes a note, so no words are lost.
-    func toggleChurch(_ id: String, _ day: Date) {
-        let had = (flock.logs[id] ?? []).filter { $0.kind == "church" && Flock.cal.isDate(Date(ms: $0.at), inSameDayAs: day) }
-        if had.isEmpty {
-            let noon = Flock.cal.date(bySettingHour: 12, minute: 0, second: 0, of: day) ?? day
-            save(LogItem(id: "c" + Birthday.make(day).replacingOccurrences(of: "-", with: "") + id, pid: id, kind: "church", at: min(noon.ms, now)))
-        } else { for var l in had { if l.text.isEmpty { removeDoc("s-l-" + l.id) } else { l.kind = "note"; save(l) } } }
+    /// Mark someone for a service: came, absent, or a good reason. nil takes the mark off. Words you wrote yourself are never lost.
+    func mark(_ id: String, _ day: Date, _ k: Attend?, why: String = "") {
+        let had = flock.marked(id, day), mine = { (t: String) in !t.isEmpty && !Attend.reasons.contains(t) }
+        var l = had.first
+        for x in had.dropFirst(k == nil ? 0 : 1) { if mine(x.text) { var n = x; n.kind = "note"; save(n) } else { removeDoc("s-l-" + x.id) } }
+        if let k {
+            if l == nil {
+                let noon = Flock.cal.date(bySettingHour: 12, minute: 0, second: 0, of: day) ?? day, key = "c" + Birthday.make(day).replacingOccurrences(of: "-", with: "") + id
+                l = LogItem(id: shep["s-l-" + key] == nil ? key : Self.newID(), pid: id, at: min(noon.ms, now))
+            }
+            l!.kind = k.rawValue; if !mine(l!.text) { l!.text = why }
+            save(l!)
+        }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
     // MARK: photos

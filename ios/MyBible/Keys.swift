@@ -3,7 +3,7 @@
 import SwiftUI
 
 /// What a menu asks the Bible page to do.
-enum MenuAsk: String { case search, books, versions, settings, next, back, listen, marks, bookmarks, history }
+enum MenuAsk: String { case search, books, versions, settings, next, back, listen, marks, bookmarks, history, god }
 
 struct Keys: Commands {
     let m: AppModel

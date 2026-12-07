@@ -34,7 +34,7 @@ struct MacSide: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 1) {
                     head("Bible")
-                    row("Read", "book", m.tab == .bible) { m.tab = .bible }
+                    row("Read", "book", m.tab == .bible) { m.tab = .bible; m.bibleTapped() }
                     row("Search", "magnifyingglass", false) { ask(.search) }
                     row("Highlights and notes", "highlighter", false, m.marks.count) { ask(.marks) }
                     row("Bookmarks", "bookmark", false, m.bookmarks.count) { ask(.bookmarks) }

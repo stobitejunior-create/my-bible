@@ -61,6 +61,10 @@ enum AppTab: String, CaseIterable {
 }
 
 /// The floating bar at the bottom. In the Bible it slides away while you read down, like the top bar.
+extension AppModel {
+    /// Double tap Bible in the bar: God's words only, or the whole chapter again.
+    func bibleTapped() { if Date().timeIntervalSince(bibleTap) < 0.4 { bibleTap = .distantPast; ask = .god } else { bibleTap = Date() } }
+}
 struct NavBar: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
@@ -73,6 +77,7 @@ struct NavBar: View {
                 Button {
                     if !on { UISelectionFeedbackGenerator().selectionChanged() }
                     withAnimation(.snappy(duration: 0.25)) { m.tab = t }
+                    if t == .bible { m.bibleTapped() } else { m.bibleTap = .distantPast }
                 } label: {
                     VStack(spacing: 3) {
                         Image(systemName: t.icon).symbolVariant(on && t != .shuffle ? .fill : .none).font(.system(size: 18, weight: on ? .semibold : .regular)).frame(height: 22)

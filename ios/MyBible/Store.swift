@@ -45,6 +45,7 @@ final class AppModel {
     var strongs = UserDefaults.standard.object(forKey: "strongs") as? Bool ?? true { didSet { save("strongs", strongs) } }
     var godOnly = UserDefaults.standard.object(forKey: "godOnly") as? Bool ?? false { didSet { save("godOnly", godOnly) } }
     var paragraphs = UserDefaults.standard.object(forKey: "paragraphs") as? Bool ?? false { didSet { save("paragraphs", paragraphs) } }
+    @ObservationIgnored var bibleTap = Date.distantPast
     var fullScreen = UserDefaults.standard.object(forKey: "fullScreen") as? Bool ?? false { didSet { save("fullScreen", fullScreen) } }
     /// A second version shown with each verse ("" = off)
     var compare = UserDefaults.standard.string(forKey: "compare") ?? "" { didSet { save("compare", compare) } }

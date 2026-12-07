@@ -16,7 +16,6 @@ struct PickPanel<Tiles: View>: View {
     @AppStorage("recentColors") private var recent = "g b y"
     @State private var all = false
     @State private var dy: CGFloat = 0
-    @State private var live = false       // the second tap of a double tap goes to the page, not to a button that just came up under it
     @State private var opened = false
 
     var body: some View {
@@ -46,7 +45,6 @@ struct PickPanel<Tiles: View>: View {
             withAnimation(.snappy) { dy = 0 }
         })
         .offset(y: dy)
-        .allowsHitTesting(live).task { try? await Task.sleep(for: .milliseconds(300)); live = true }
         .padding(.horizontal, 8).padding(.bottom, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .ignoresSafeArea(.container, edges: .bottom)

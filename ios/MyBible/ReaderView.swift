@@ -32,8 +32,7 @@ struct ReaderView: View {
     @State private var turnDir = 1
     @State private var flash: Int? = nil
     @State private var scrollTo: Int? = nil
-    @State private var lastTap: (v: Int, at: Date)? = nil
-    @State private var said: String? = nil           // a few words shown for a moment after a double tap
+    @State private var said: String? = nil           // a few words shown for a moment after a change
     @State private var sayTask: Task<Void, Never>?
 
     enum Sheet: Identifiable { case verse(Int), note(Int), books, versions, settings, search, menu, marks, bookmarks, history, sync, strongs(String, String), image(String, String), icloud, slides
@@ -90,7 +89,7 @@ struct ReaderView: View {
             guard let a else { return }; m.ask = nil
             switch a { case .search: sheet = .search; case .books: sheet = .books; case .versions: sheet = .versions; case .settings: sheet = .settings
             case .next: if sheet == nil { turn(1) }; case .back: if sheet == nil { turn(-1) }; case .listen: if speaker.on { speaker.stop() } else { auto.stop(); listen() }
-            case .marks: sheet = .marks; case .bookmarks: sheet = .bookmarks; case .history: sheet = .history }
+            case .marks: sheet = .marks; case .bookmarks: sheet = .bookmarks; case .history: sheet = .history; case .god: toggleGod(at: topVerse) }
         }
         .onChange(of: !selected.isEmpty || picking || sheet != nil || m.tab != .bible, initial: true) { _, h in auto.hold = h }
         .onChange(of: dragging) { _, d in holding = d; if !d { grab = nil; pressedAt = Date() } }
@@ -325,7 +324,6 @@ struct ReaderView: View {
             .scrollDisabled(holding)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in onScroll(y) }
             .simultaneousGesture(swipe)
-            .onTapGesture { if secondTap(0) { toggleGod(at: nil) } }       // beside or below the verses
             .onAppear { if let v = scrollTo { proxy.scrollTo(row(v), anchor: .center); flashVerse(v); scrollTo = nil } }
             .onChange(of: scrollTo) { _, v in if let v { withAnimation { proxy.scrollTo(row(v), anchor: .center) }; flashVerse(v); scrollTo = nil } }
             .onChange(of: speaker.verse) { _, v in if let v { withAnimation(.easeInOut(duration: 0.5)) { proxy.scrollTo(row(v), anchor: UnitPoint(x: 0.5, y: 0.35)) } } }
@@ -336,22 +334,15 @@ struct ReaderView: View {
     private func tap(_ v: Int) {
         if holding || Date().timeIntervalSince(pressedAt) < 0.4 { return }
         if wordMenu != nil || wordSel != nil { withAnimation(.snappy) { wordMenu = nil; wordSel = nil }; return }
-        // a verse is picked at once; if a second tap follows straight after the first, it was a double tap
-        if secondTap(v) { toggleGod(at: v) } else { pick(v) }
-    }
-    /// The second of two quick taps in the same place (0 = not on a verse).
-    private func secondTap(_ v: Int) -> Bool {
-        if let l = lastTap, l.v == v, Date().timeIntervalSince(l.at) < 0.3, selected.isEmpty || selected == [v] { lastTap = nil; return true }
-        lastTap = (v, Date()); return false
+        pick(v)
     }
     private static let tick = UISelectionFeedbackGenerator()
     private func pick(_ v: Int) {
-        let first = selected.isEmpty
         if selected.contains(v) { selected.remove(v); return }
         selected.insert(v); Self.tick.selectionChanged()
         let k = Extras.Key(ver: m.version, b: m.book, c: m.chapter, v: selected.min() ?? v)
         Task { await Extras.get(k) }
-        Task { @MainActor in try? await Task.sleep(for: .milliseconds(first ? 310 : 60)); clear(v) }       // not while a double tap is still possible
+        Task { @MainActor in try? await Task.sleep(for: .milliseconds(60)); clear(v) }
     }
     /// Move the page up if the panel would cover the verse just picked.
     private func clear(_ v: Int) {
@@ -360,7 +351,9 @@ struct ReaderView: View {
         let room = top - (s.contentOffset.y + s.adjustedContentInset.top + 50)       // never push its first line off the top
         let d = min(over, room); if d > 0 { s.setContentOffset(CGPoint(x: 0, y: s.contentOffset.y + d), animated: true) }
     }
-    /// Double tap: God's words only, or the whole chapter again, staying at the verse you tapped.
+    /// The verse being read: the one near the top of the page (none at the very start).
+    private var topVerse: Int? { pager.view.flatMap { s in s.contentOffset.y + s.adjustedContentInset.top < 40 ? nil : map.spot(CGPoint(x: 60, y: s.contentOffset.y + s.adjustedContentInset.top + 60))?.v } }
+    /// God's words only, or the whole chapter again, staying near the same verse.
     private func toggleGod(at v: Int?) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         guard m.ver.marked else { say("God’s words aren’t marked in the \(m.ver.abbr)"); return }

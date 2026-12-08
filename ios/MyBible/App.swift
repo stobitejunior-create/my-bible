@@ -8,6 +8,7 @@ struct MyBibleApp: App {
     @State private var model = AppModel.shared
     @Environment(\.scenePhase) private var phase
     init() {
+        Mac.bigger()
         Notices.shared.start()
         NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { _ in AppModel.shared.flush() }
     }
@@ -16,7 +17,8 @@ struct MyBibleApp: App {
             #if DEBUG && targetEnvironment(macCatalyst)
             if UserDefaults.standard.string(forKey: "makeCovers") != nil { return await CoverPack.make() }
             #endif
-            Mac.window(); model.macFolders() } }
+            Mac.window(); model.macFolders()
+            if Mac.on, Shelf.shared.hasFolder { try? await Task.sleep(for: .seconds(8)); await Shelf.shared.scan(); await BookIndex.shared.refresh() } } }       // keep the words of new books ready to search
             .defaultSize(width: 1180, height: 820)
             .commands { Keys(m: model) }
             .onChange(of: phase) { _, p in if p == .active { model.takeTicks(); model.remind(); Task { await model.syncNow(); await model.cloudSync() } } else { model.flush(); if p == .background { model.share(); Task { await model.cloudSync() } } } }

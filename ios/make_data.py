@@ -6,6 +6,7 @@ root = Path(__file__).resolve().parent.parent
 out = root / "ios/MyBible/Bibles"; out.mkdir(parents=True, exist_ok=True)
 for n in ["kjv", "bsb", "web", "asv", "blb", "lex", "xref"]:
     raw = gzip.decompress(base64.b64decode((root / f"data/{n}.b64").read_text()))
+    raw = raw.replace("\u00a0➔".encode(), b"")        # stray arrows the KJV came with
     c = zlib.compressobj(9, zlib.DEFLATED, -15)
     d = c.compress(raw) + c.flush()
     (out / f"{n}.json.z").write_bytes(d)

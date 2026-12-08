@@ -14,8 +14,22 @@ enum Mac {
     @MainActor static func window() {
         #if targetEnvironment(macCatalyst)
         for case let s as UIWindowScene in UIApplication.shared.connectedScenes {
-            s.titlebar?.titleVisibility = .hidden; s.titlebar?.toolbar = nil
+            s.titlebar?.titleVisibility = .hidden; s.titlebar?.separatorStyle = .none; s.titlebar?.toolbar = nil
             s.sizeRestrictions?.minimumSize = CGSize(width: 1000, height: 680)
+        }
+        #endif
+    }
+    /// An iPad app on a Mac is drawn at 77%, a little small for reading. There is no public setting for it, so this steps in
+    /// where the window is told its size. Called before there is a window; does nothing if a later macOS works differently.
+    static func bigger() {
+        #if targetEnvironment(macCatalyst)
+        typealias Set = @convention(c) (AnyObject, Selector, Double) -> Void
+        for (name, set) in [("UINSSceneContainerView", "setSceneToSceneViewScaleForLayout:"), ("UINSSceneView", "setFixedSceneToSceneViewScaleFactor:")] {
+            let sel = NSSelectorFromString(set)
+            guard let k = NSClassFromString(name), let m = class_getInstanceMethod(k, sel), method_getTypeEncoding(m).map({ String(cString: $0).hasSuffix("d16") }) == true else { continue }
+            let real = unsafeBitCast(method_getImplementation(m), to: Set.self)
+            let mine: @convention(block) (AnyObject, Double) -> Void = { v, x in real(v, sel, abs(x - 0.77) < 0.001 ? 0.86 : x) }
+            method_setImplementation(m, imp_implementationWithBlock(mine))
         }
         #endif
     }
@@ -137,9 +151,6 @@ extension UIWindow { @objc func bibleSend(_ e: UIEvent) { if let k = e as? UIPre
 /// The page that scrolls, moved by keys.
 @MainActor final class Pager {
     weak var view: UIScrollView?
-    var spot: ((String) -> Void)?    // go to a place in the chapter that is open
-    var next: String?                // where to start in the chapter about to open
-    var turn: ((Int) -> Void)?       // a PDF's own next and previous page
     static func top(_ s: UIScrollView) -> CGFloat { -s.adjustedContentInset.top }
     static func end(_ s: UIScrollView) -> CGFloat { max(top(s), s.contentSize.height + s.adjustedContentInset.bottom - s.bounds.height) }
     func by(_ d: Double) { if let s = view { go(s.contentOffset.y + d) } }

@@ -23,7 +23,9 @@ struct Mark: Equatable { var b: Int; var c: Int; var v: Int; var color: String; 
     init?(_ d: [String: Any]) {
         guard let b = d["b"] as? Int, let c = d["c"] as? Int, let v = d["v"] as? Int else { return nil }
         let w = (d["words"] as? [[String: Any]] ?? []).compactMap { x -> WordMark? in
-            guard let q = x["q"] as? String, let c = x["c"] as? String else { return nil }; return WordMark(q: q, i: x["i"] as? Int ?? 0, c: c) }
+            guard var q = x["q"] as? String, let c = x["c"] as? String else { return nil }
+            if q.contains("➔") { q = q.split(whereSeparator: \.isWhitespace).filter { $0 != "➔" }.joined(separator: " ") }       // arrows the KJV had until Dec 2026
+            return WordMark(q: q, i: x["i"] as? Int ?? 0, c: c) }
         self.init(b: b, c: c, v: v, color: d["color"] as? String ?? "", note: d["note"] as? String ?? "", t: (d["t"] as? Double) ?? Double(d["t"] as? Int ?? 0), words: w)
     }
 }
@@ -69,6 +71,7 @@ final class AppModel {
     /// Everyone and everything about them, sorted once for each change.
     var flock: Flock { let s = shep; if let f = sorted { return f }; let f = Flock(s); sorted = f; return f }
     var marks: [String: Mark] = [:]
+    var hi: [String: BookMark] = [:]    // highlights and notes in books, by document id (see BookMarks.swift)
     var bookmarks: [Spot] = []
     var bookmarksT: Double = 0          // when the bookmarks list last changed
     var history: [Spot] = []
@@ -149,7 +152,7 @@ final class AppModel {
     private func write() {
         saving = false
         let s: [String: Any] = [
-            "marks": marks.mapValues { $0.dict },
+            "marks": marks.mapValues { $0.dict }, "hi": hi.mapValues { $0.dict },
             "bookmarks": bookmarks.map { ["b": $0.b, "c": $0.c, "v": $0.v, "t": $0.t] },
             "history": history.map { ["b": $0.b, "c": $0.c, "t": $0.t] },
             "bookmarksT": bookmarksT, "tomb": tomb, "rpos": rpos, "shep": shepPlain,
@@ -161,6 +164,7 @@ final class AppModel {
     private func loadState() {
         guard let d = try? Data(contentsOf: stateURL), let s = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
         for (k, v) in s["marks"] as? [String: [String: Any]] ?? [:] { if let m = Mark(v) { marks[k] = m } }
+        for (k, v) in s["hi"] as? [String: [String: Any]] ?? [:] { if let x = BookMark(k, v) { hi[k] = x } }
         bookmarks = Self.spots(s["bookmarks"])
         history = Self.spots(s["history"])
         bookmarksT = s["bookmarksT"] as? Double ?? 0
@@ -290,6 +294,7 @@ final class AppModel {
                 // anything only on this device goes up too
                 let have = Set(rows.compactMap { $0["id"] as? String })
                 for (k, m) in marks where !have.contains(k) && outbox[k] == nil { outbox[k] = ["data": m.dict] }
+                for (k, x) in hi where !have.contains(k) && outbox[k] == nil { outbox[k] = ["data": x.dict] }
                 for (k, d) in shep where !have.contains(k) && outbox[k] == nil { outbox[k] = k.hasPrefix("s-i-") ? ["photo": true] : ["data": d.dict] }
                 if !bookmarks.isEmpty && !have.contains("x-bookmarks") { outbox["x-bookmarks"] = ["data": ["list": bookmarks.map { ["b": $0.b, "c": $0.c, "v": $0.v, "t": $0.t] }]] }
             }
@@ -313,6 +318,10 @@ final class AppModel {
                 if first, let mine = marks[id], (d == nil || mine.t > (Mark(d!)?.t ?? 0)) { outbox[id] = ["data": mine.dict]; continue }
                 marks[id] = d.flatMap { Mark($0) }
                 if marks[id] == nil { tomb[id] = now }
+            } else if id.hasPrefix("h-") {
+                if first, let mine = hi[id], d == nil || mine.t > ShepDoc.num(d!["t"]) { outbox[id] = ["data": mine.dict]; continue }
+                hi[id] = d.flatMap { BookMark(id, $0) }
+                if hi[id] == nil { tomb[id] = now } else { tomb[id] = nil }
             } else if id.hasPrefix("s-") {
                 if first, let mine = shep[id], d == nil || mine.t > ShepDoc.num(d!["t"]) { outbox[id] = id.hasPrefix("s-i-") ? ["photo": true] : ["data": mine.dict]; continue }
                 shep[id] = d.flatMap { ShepDoc(id, $0) }
@@ -392,7 +401,7 @@ final class AppModel {
         let mine = edits
         let doc: [String: Any] = [
             "app": "My Bible", "v": 1, "t": now,
-            "marks": marks.mapValues { $0.dict }, "tomb": tomb, "shep": shepPlain, "photoT": photoTimes,
+            "marks": marks.mapValues { $0.dict }, "hi": hi.mapValues { $0.dict }, "tomb": tomb, "shep": shepPlain, "photoT": photoTimes,
             "bookmarks": bookmarks.map { ["b": $0.b, "c": $0.c, "v": $0.v, "t": $0.t] }, "bookmarksT": bookmarksT,
             "history": history.prefix(100).map { ["b": $0.b, "c": $0.c, "t": $0.t] }, "rpos": rpos,
         ]
@@ -440,6 +449,14 @@ final class AppModel {
             guard let x = Mark(d) else { continue }
             if x.t > max(marks[k]?.t ?? 0, tomb[k] ?? 0) { marks[k] = x; tomb[k] = nil; put(k, x.dict); changed = true }
         }
+        for (k, d) in j["hi"] as? [String: [String: Any]] ?? [:] {
+            guard let x = BookMark(k, d) else { continue }
+            if x.t > max(hi[k]?.t ?? 0, tomb[k] ?? 0) { hi[k] = x; tomb[k] = nil; put(k, x.dict); changed = true }
+        }
+        for (k, t) in j["tomb"] as? [String: Double] ?? [:] where k.hasPrefix("h-") && t > max(hi[k]?.t ?? 0, tomb[k] ?? 0) {
+            let had = hi[k] != nil; hi[k] = nil; tomb[k] = t
+            if had { put(k, nil); changed = true }
+        }
         for (k, d) in j["shep"] as? [String: [String: Any]] ?? [:] {
             guard let x = ShepDoc(k, d) else { continue }
             if x.t > max(shep[k]?.t ?? 0, tomb[k] ?? 0) { shep[k] = x; tomb[k] = nil; put(k, x.dict); changed = true }
@@ -448,7 +465,7 @@ final class AppModel {
             let had = shep[k] != nil; shep[k] = nil; tomb[k] = t
             if had { put(k, nil); changed = true; if k.hasPrefix("s-i-") { storePhoto(String(k.dropFirst(4))) } }
         }
-        for (k, t) in j["tomb"] as? [String: Double] ?? [:] where !k.hasPrefix("s-") && t > max(marks[k]?.t ?? 0, tomb[k] ?? 0) {
+        for (k, t) in j["tomb"] as? [String: Double] ?? [:] where !k.hasPrefix("s-") && !k.hasPrefix("h-") && t > max(marks[k]?.t ?? 0, tomb[k] ?? 0) {
             let had = marks[k] != nil; marks[k] = nil; tomb[k] = t
             if had { put(k, nil); changed = true }
         }

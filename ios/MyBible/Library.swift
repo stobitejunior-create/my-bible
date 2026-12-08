@@ -260,7 +260,7 @@ struct LibraryView: View {
         NavigationStack {
             Group {
                 if !shelf.hasFolder { empty }
-                else if !q.isEmpty { ScrollView { grid(matches) } }
+                else if !q.isEmpty { results }
                 else {
                     if Mac.on { switch tab { case "books": booksPage; case "authors": authorsWide; default: readingPage } } else {
                     VStack(spacing: 0) {
@@ -285,7 +285,7 @@ struct LibraryView: View {
                 }
             }
             .background(p.bg.ignoresSafeArea())
-            .searchable(text: $q, placement: Mac.on ? .automatic : .navigationBarDrawer(displayMode: .automatic), prompt: "Title or author")
+            .searchable(text: $q, placement: Mac.on ? .automatic : .navigationBarDrawer(displayMode: .automatic), prompt: "Title, author, words or a verse")
             .navigationTitle("Library").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
@@ -304,7 +304,7 @@ struct LibraryView: View {
                 }
             }
             .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { r in if case .success(let u) = r { shelf.setFolder(u) } }
-            .task { if shelf.hasFolder { await shelf.scan() } }
+            .task { if shelf.hasFolder { await shelf.scan(); await BookIndex.shared.refresh() } }
             .onAppear { if let q = UserDefaults.standard.string(forKey: "openBook"), page == nil { page = shelf.byTitle.first { $0.title.hasPrefix(q) } } }      // a launch argument only, like openTab
             .navigationDestination(item: $page) { b in BookPage(book: b) { reading = $0 } }
             .onChange(of: m.libHome) { page = nil; q = "" }
@@ -323,6 +323,29 @@ struct LibraryView: View {
                 .font(.system(size: 14)).foregroundStyle(p.muted).multilineTextAlignment(.center)
             Button { picking = true } label: { Label("Choose folder", systemImage: "folder") }.buttonStyle(PillStyle(p: p, primary: true)).padding(.top, 6)
         }.padding(32).frame(maxWidth: 460).frame(maxHeight: .infinity)
+    }
+    /// Books with that name or author, then the places inside every book.
+    private var results: some View {
+        let l = matches
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 26) {
+                if !l.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Books").font(.system(size: 19, weight: .bold)).foregroundStyle(p.ink)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(alignment: .top, spacing: 16) {
+                                ForEach(l) { b in
+                                    Button { page = b } label: {
+                                        VStack(alignment: .leading, spacing: 6) { BookCover(book: b, words: true).frame(width: 104, height: 156); Text(b.title).font(.system(size: 13, weight: .medium)).foregroundStyle(p.ink).lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading) }.frame(width: 104, alignment: .leading)
+                                    }.buttonStyle(.plain).contextMenu { choices(b) }
+                                }
+                            }.frame(height: 200)
+                        }.scrollClipDisabled()
+                    }
+                }
+                InsideBooks(q: BookQuery(q))
+            }.padding(18).frame(maxWidth: 860).frame(maxWidth: .infinity).padding(.bottom, NavBar.room + 20)
+        }
     }
     private var matches: [Book] {
         let words = q.lowercased().split(separator: " ").map(String.init)
@@ -494,175 +517,6 @@ struct BookTile<Choices: View>: View {
     }
 }
 
-// MARK: reading a book
-struct BookReader: View {
-    @Environment(AppModel.self) private var m
-    @Environment(\.palette) private var p
-    @Environment(\.dismiss) private var dismiss
-    let book: Book
-    var at: String? = nil      // open at this chapter ("path#anchor", from Shuffle); your saved place is left alone
-    @State private var src: (any BookSource)? = nil
-    @State private var epub: Epub? = nil
-    @State private var failed = false
-    @State private var chrome = true
-    @State private var index = 0          // EPUB chapter, or PDF page
-    @State private var frac = 0.0
-    @State private var count = 1
-    @State private var showContents = false
-    @State private var showType = false
-    @AppStorage("bookSize") private var size = 19.0
-    @AppStorage("bookFont") private var font = "newyork"
-    @State private var jump: Int? = nil     // chapter or page to go to
-    @State private var pager = Pager()
-    @AppStorage("readWidth") private var readWidth = Mac.readWidth
-
-    var body: some View {
-        ZStack {
-            p.bg.ignoresSafeArea()
-            if let e = epub {
-                EpubView(pager: pager, epub: e, index: $index, frac: $frac, css: css, start: startFrac, anchor: at.flatMap { $0.contains("#") ? $0.components(separatedBy: "#").last : nil }, onTap: { withAnimation { chrome.toggle() } }, onMove: save)
-                    .ignoresSafeArea(edges: .bottom)
-            } else if let s = src as? PDFSource {
-                PDFReaderView(pager: pager, data: s.d, page: $index, count: $count, jump: $jump, dark: p.dark, onMove: save, onTap: { withAnimation { chrome.toggle() } })
-                    .ignoresSafeArea(edges: .bottom)
-            } else if failed {
-                VStack(spacing: 10) {
-                    Text("Couldn’t open this book.").foregroundStyle(p.ink)
-                    Text("Check it opens in Files, then try again.").font(.system(size: 13)).foregroundStyle(p.muted)
-                    Button("Close") { dismiss() }.buttonStyle(PillStyle(p: p))
-                }
-            } else {
-                VStack(spacing: 12) {
-                    ProgressView()
-                    Text("Opening “\(book.title)”…").font(.system(size: 14)).foregroundStyle(p.muted)
-                    Text("If it isn’t on this device yet, it downloads from iCloud first.").font(.system(size: 12)).foregroundStyle(p.faint)
-                }.padding(30)
-            }
-        }
-        .safeAreaInset(edge: .top, spacing: 0) { if chrome { top } }
-        .safeAreaInset(edge: .bottom, spacing: 0) { if chrome && (epub != nil || src is PDFSource) { bottom } }
-        .statusBarHidden(!chrome)
-        .preferredColorScheme(p.dark ? .dark : .light)
-        .task { await load() }
-        .keys(key)
-        .sheet(isPresented: $showContents) { contents.carry(m, p) }
-        .sheet(isPresented: $showType) { typeSheet.presentationDetents([.height(260)]).carry(m, p) }
-    }
-
-    private var startFrac: (Int, Double) {
-        let d = m.rpos[book.key]
-        return (d?["i"] as? Int ?? 0, d?["f"] as? Double ?? 0)
-    }
-    private func load() async {
-        guard let s = await Shelf.shared.open(book) else { failed = true; return }
-        Shelf.shared.noteCover(book, s)
-        if let z = s as? PDFSource {
-            src = z
-            let i = startFrac.0; index = i; jump = i
-        } else if let e = await Task.detached(priority: .userInitiated, operation: { Epub(s) }).value {
-            let (i, f) = at.flatMap { e.spineIndex($0) }.map { ($0, 0) } ?? startFrac
-            index = min(max(0, i), e.spine.count - 1); frac = f; count = e.spine.count
-            epub = e; src = s
-        } else { failed = true }
-    }
-    private func save() {
-        if at != nil { return }
-        let n = max(1, epub?.spine.count ?? count)
-        m.setPlace(book.key, ["i": index, "f": frac, "pct": min(1, (Double(index) + frac) / Double(n)), "title": book.title, "author": book.author, "fn": book.file, "k": book.kind == "pdf" ? "pdf" : "epub"])
-    }
-
-    private var top: some View {
-        HStack(spacing: 8) {
-            Button { save(); dismiss() } label: { Image(systemName: "chevron.down").font(.system(size: 16, weight: .semibold)).frame(width: 38, height: 36) }
-            VStack(spacing: 1) {
-                Text(book.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                if !book.author.isEmpty { Text(book.author).font(.system(size: 11)).foregroundStyle(p.muted).lineLimit(1) }
-            }.frame(maxWidth: .infinity)
-            if epub != nil || src is PDFSource { Button { BookShare.shared.share(book) } label: { Image(systemName: "square.and.arrow.up").frame(width: 36, height: 36) }.accessibilityLabel("Share book") }
-            if epub != nil || src is PDFSource { Button { showContents = true } label: { Image(systemName: "list.bullet").frame(width: 36, height: 36) } }
-            if epub != nil { Button { showType = true } label: { Text("Aa").font(.system(size: 15, weight: .medium)).frame(width: 36, height: 36) } }
-        }
-        .foregroundStyle(p.ink).padding(.horizontal, 8).padding(.vertical, 4)
-        .background(p.bg.opacity(0.92)).background(.ultraThinMaterial)
-        .overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 0.5) }
-    }
-    private var bottom: some View {
-        let n = max(1, epub?.spine.count ?? count)
-        let pct = min(1, (Double(index) + (epub != nil ? frac : 0)) / Double(n))
-        return HStack(spacing: 10) {
-            Button { go(index - 1) } label: { Image(systemName: "chevron.left").frame(width: 40, height: 34) }.disabled(index == 0)
-            VStack(spacing: 4) {
-                Text(epub.map { e in e.title(at: index) ?? "Part \(index + 1) of \(n)" } ?? "Page \(index + 1) of \(n)").font(.system(size: 12)).foregroundStyle(p.muted).lineLimit(1)
-                GeometryReader { g in ZStack(alignment: .leading) { Capsule().fill(p.line); Capsule().fill(p.accent).frame(width: g.size.width * pct) } }.frame(height: 3)
-            }
-            Button { go(index + 1) } label: { Image(systemName: "chevron.right").frame(width: 40, height: 34) }.disabled(index >= n - 1)
-        }
-        .foregroundStyle(p.ink).padding(.horizontal, 10).padding(.vertical, 8)
-        .background(p.bg.opacity(0.92)).background(.ultraThinMaterial)
-        .overlay(alignment: .top) { Rectangle().fill(p.line).frame(height: 0.5) }
-    }
-    /// Right, space and page down read on, into the next chapter at the end of this one; left goes back the same way.
-    private func key(_ k: Key) -> Bool {
-        if showContents || showType { return false }
-        let pdf = src is PDFSource
-        switch k {
-        case .esc: save(); dismiss()
-        case .right where pdf: pager.turn?(1)
-        case .left where pdf: pager.turn?(-1)
-        case .right, .space, .pageDown: if !pager.page(1), !pdf { go(index + 1) }
-        case .left, .spaceBack, .pageUp: if !pager.page(-1), !pdf, index > 0 { go(index - 1, end: true) }
-        default: _ = pager.scroll(k) }
-        return true
-    }
-    private func go(_ i: Int, end: Bool = false) {
-        let n = epub?.spine.count ?? count
-        guard i >= 0, i < n else { return }
-        if epub != nil { frac = end ? 1 : 0; index = i } else { jump = i }
-        save()
-    }
-    private var contents: some View {
-        NavigationStack {
-            List {
-                if let e = epub {
-                    if e.toc.isEmpty { ForEach(e.spine.indices, id: \.self) { i in row("Part \(i + 1)", i) } }
-                    ForEach(Array(e.toc.enumerated()), id: \.offset) { _, t in if let i = e.spineIndex(t.href) { row(t.title, i, indent: t.depth, spot: t.href.contains("#") ? t.href.components(separatedBy: "#").last : nil) } }
-                } else {
-                    ForEach(0..<count, id: \.self) { i in row("Page \(i + 1)", i) }
-                }
-            }
-            .scrollContentBackground(.hidden).background(GlassBack())
-            .navigationTitle("Contents").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showContents = false } } }
-        }.tint(p.accent)
-    }
-    private func row(_ t: String, _ i: Int, indent: Int = 0, spot: String? = nil) -> some View {
-        Button { showContents = false; if epub != nil, i == index { pager.spot?(spot ?? "") } else { pager.next = spot; go(i) } } label: {
-            HStack { Text(t).foregroundStyle(p.ink).padding(.leading, CGFloat(indent) * 14); Spacer(); if i == index { Image(systemName: "bookmark.fill").foregroundStyle(p.accent).font(.system(size: 12)) } }
-        }.listRowBackground(p.pane)
-    }
-    private var typeSheet: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack { Text("A").font(.system(size: 14)); Slider(value: $size, in: 14...30, step: 1); Text("A").font(.system(size: 24)) }
-            Picker("Font", selection: $font) { ForEach(Fonts.all.prefix(6), id: \.id) { Text($0.name).tag($0.id) } }.pickerStyle(.menu)
-            if UIDevice.current.userInterfaceIdiom != .phone { WidthRow(width: $readWidth).foregroundStyle(p.muted) }
-            Text("The colours follow the theme you read the Bible in (Aa while reading the Bible).").font(.system(size: 12)).foregroundStyle(p.muted)
-        }.padding(22).foregroundStyle(p.ink).tint(p.accent).background(GlassBack())
-    }
-    private var css: String {
-        func hex(_ c: Color) -> String { let u = UIColor(c); var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0; u.getRed(&r, green: &g, blue: &b, alpha: &a); return String(format: "rgba(%d,%d,%d,%.2f)", Int(r * 255), Int(g * 255), Int(b * 255), a) }
-        let fam: String = ["newyork": "ui-serif, Georgia, serif", "georgia": "Georgia, serif", "palatino": "Palatino, serif", "iowan": "'Iowan Old Style', serif", "charter": "Charter, serif", "baskerville": "Baskerville, serif", "sf": "-apple-system, sans-serif", "avenir": "'Avenir Next', sans-serif", "hoefler": "'Hoefler Text', serif"][font] ?? "ui-serif, serif"
-        return """
-        html,body{background:\(hex(p.bg))!important;color:\(hex(p.ink))!important}
-        body{font-family:\(fam)!important;font-size:\(Int(size))px!important;line-height:1.6!important;margin:0 auto!important;padding:20px 22px 90px!important;max-width:\(Int(readWidth))px;-webkit-text-size-adjust:100%;word-wrap:break-word;hyphens:auto;-webkit-hyphens:auto}
-        body *{color:inherit!important;background-color:transparent!important;font-family:inherit!important;max-width:100%}
-        p,li,div{font-size:1em!important;line-height:inherit!important}
-        h1,h2,h3{line-height:1.25!important}
-        a{color:\(hex(p.accent))!important}
-        img,svg,image{max-width:100%!important;height:auto!important}
-        """
-    }
-}
-
 // MARK: EPUB
 final class Epub {
     let src: any BookSource
@@ -743,142 +597,4 @@ final class EpubScheme: NSObject, WKURLSchemeHandler {
         task.didReceive(d); task.didFinish()
     }
     func webView(_ w: WKWebView, stop task: WKURLSchemeTask) {}
-}
-
-struct EpubView: UIViewRepresentable {
-    let pager: Pager
-    let epub: Epub
-    @Binding var index: Int
-    @Binding var frac: Double
-    let css: String
-    let start: (Int, Double)
-    var anchor: String? = nil      // where in the first page to start
-    let onTap: () -> Void
-    let onMove: () -> Void
-
-    func makeCoordinator() -> Coord { Coord(self) }
-    func makeUIView(context: Context) -> WKWebView {
-        let c = WKWebViewConfiguration()
-        c.setURLSchemeHandler(EpubScheme(epub), forURLScheme: "epub")
-        c.defaultWebpagePreferences.allowsContentJavaScript = false     // books' own scripts don't run
-        let ucc = c.userContentController
-        ucc.add(context.coordinator, contentWorld: .defaultClient, name: "app")
-        let w = WKWebView(frame: .zero, configuration: c)
-        w.isOpaque = false; w.backgroundColor = .clear; w.scrollView.backgroundColor = .clear
-        w.navigationDelegate = context.coordinator
-        w.scrollView.contentInsetAdjustmentBehavior = .never
-        pager.view = w.scrollView
-        pager.spot = { [weak w] a in w?.evaluateJavaScript("var a=\(Coord.js(a)), t=a&&(document.getElementById(a)||document.getElementsByName(a)[0]); t?t.scrollIntoView():scrollTo(0,0)", in: nil, in: .defaultClient) { _ in } }
-        context.coordinator.pendingFrac = frac
-        context.coordinator.anchor = anchor
-        context.coordinator.load(w, index)
-        return w
-    }
-    func updateUIView(_ w: WKWebView, context: Context) {
-        let co = context.coordinator
-        co.parent = self
-        if co.shown != index { co.pendingFrac = frac; co.anchor = pager.next; pager.next = nil; co.load(w, index) }
-        if co.css != css { co.css = css; w.evaluateJavaScript("window.__css && window.__css(\(Coord.js(css)))", in: nil, in: .defaultClient) { _ in } }
-    }
-
-    final class Coord: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
-        var parent: EpubView
-        var shown = -1
-        var css = ""
-        var pendingFrac = 0.0
-        var anchor: String?
-        init(_ p: EpubView) { parent = p }
-        static func js(_ s: String) -> String { String(data: try! JSONSerialization.data(withJSONObject: [s]), encoding: .utf8)!.dropFirst().dropLast().description }
-        /// The app's own styles go in before the page is drawn. A page that opens part-way down is hidden until it is there.
-        func script(_ w: WKWebView, hide: Bool) {
-            let ucc = w.configuration.userContentController; ucc.removeAllUserScripts(); css = parent.css
-            ucc.addUserScript(WKUserScript(source: """
-                (function(){
-                  var r=document.documentElement, s=document.createElement('style'); s.id='appcss'; s.textContent=\(Coord.js(css)+(hide ? "+' html{visibility:hidden}'" : "")); r.appendChild(s);
-                  window.__css=function(t){ s.textContent=t; };
-                  setTimeout(function(){ s.textContent=s.textContent.replace(' html{visibility:hidden}',''); },1500);
-                  document.addEventListener('DOMContentLoaded',function(){
-                    var h=document.head||r, m=document.createElement('meta'); m.name='viewport'; m.content='width=device-width,initial-scale=1,maximum-scale=1'; h.appendChild(m); h.appendChild(s);
-                  });
-                  var tm; addEventListener('scroll',function(){ clearTimeout(tm); tm=setTimeout(function(){ var h=r.scrollHeight-innerHeight; webkit.messageHandlers.app.postMessage({pos:h>0?scrollY/h:0}); },250); });
-                  addEventListener('click',function(e){ if(e.target.closest('a')||String(getSelection())) return; webkit.messageHandlers.app.postMessage({tap:1}); });
-                })();
-                """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
-        }
-        func load(_ w: WKWebView, _ i: Int) {
-            shown = i
-            script(w, hide: pendingFrac > 0 || anchor != nil)
-            guard let path = parent.epub.spine[safe: i] else { return }
-            let enc = path.split(separator: "/").map { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }.joined(separator: "/")
-            if let u = URL(string: "epub://book/" + enc) { w.load(URLRequest(url: u)) }
-        }
-        func webView(_ w: WKWebView, didFinish nav: WKNavigation!) {
-            css = parent.css
-            let f = pendingFrac; pendingFrac = 0
-            let a = Coord.js(anchor ?? ""); anchor = nil
-            w.evaluateJavaScript("setTimeout(function(){ var a=\(a), t=a&&(document.getElementById(a)||document.getElementsByName(a)[0]); if(t) t.scrollIntoView(); else scrollTo(0, (document.documentElement.scrollHeight-innerHeight)*\(f)); window.__css(\(Coord.js(parent.css))); }, 30)", in: nil, in: .defaultClient) { _ in }
-        }
-        func userContentController(_ u: WKUserContentController, didReceive msg: WKScriptMessage) {
-            guard let d = msg.body as? [String: Any] else { return }
-            if let f = d["pos"] as? Double { parent.frac = f; parent.onMove() }
-            if d["tap"] != nil { parent.onTap() }
-        }
-        // links inside the book move to that chapter
-        func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            guard let u = a.request.url else { return decisionHandler(.cancel) }
-            if u.scheme == "epub" {
-                if a.navigationType == .linkActivated {
-                    let path = String(u.path.dropFirst()).removingPercentEncoding ?? ""
-                    if let i = parent.epub.spine.firstIndex(of: path), i != shown { shown = i; anchor = u.fragment?.removingPercentEncoding; pendingFrac = 0; parent.index = i; parent.frac = 0; parent.onMove() }
-                }
-                return decisionHandler(.allow)
-            }
-            if a.navigationType == .linkActivated, let s = u.scheme, ["http", "https", "mailto"].contains(s) { UIApplication.shared.open(u) }
-            decisionHandler(.cancel)
-        }
-    }
-}
-
-// MARK: PDF
-struct PDFReaderView: UIViewRepresentable {
-    let pager: Pager
-    let data: Data
-    @Binding var page: Int
-    @Binding var count: Int
-    @Binding var jump: Int?
-    let dark: Bool
-    let onMove: () -> Void
-    let onTap: () -> Void
-    func makeCoordinator() -> Coord { Coord(self) }
-    func makeUIView(context: Context) -> PDFView {
-        let v = PDFView()
-        v.autoScales = true; v.displayMode = Mac.on ? .twoUpContinuous : .singlePageContinuous; v.displayDirection = .vertical
-        v.backgroundColor = dark ? UIColor(white: 0.1, alpha: 1) : UIColor(white: 0.94, alpha: 1)
-        v.pageShadowsEnabled = true
-        v.document = PDFDocument(data: data)
-        func scroller(_ x: UIView) -> UIScrollView? { (x as? UIScrollView) ?? x.subviews.lazy.compactMap { scroller($0) }.first }
-        pager.view = scroller(v)
-        pager.turn = { [weak v] d in if d > 0 { v?.goToNextPage(nil) } else { v?.goToPreviousPage(nil) } }
-        DispatchQueue.main.async { count = v.document?.pageCount ?? 1 }
-        NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coord.changed(_:)), name: .PDFViewPageChanged, object: v)
-        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coord.tapped)); tap.numberOfTapsRequired = 1
-        v.addGestureRecognizer(tap)
-        return v
-    }
-    func updateUIView(_ v: PDFView, context: Context) {
-        context.coordinator.parent = self
-        if let j = jump, let pg = v.document?.page(at: j) {
-            DispatchQueue.main.async { v.go(to: pg); jump = nil }
-        }
-    }
-    final class Coord: NSObject {
-        var parent: PDFReaderView
-        init(_ p: PDFReaderView) { parent = p }
-        @objc func changed(_ n: Notification) {
-            guard let v = n.object as? PDFView, let pg = v.currentPage, let i = v.document?.index(for: pg) else { return }
-            if parent.jump != nil { return }       // still on the way to your place
-            if parent.page != i { parent.page = i; parent.onMove() }
-        }
-        @objc func tapped() { parent.onTap() }
-    }
 }

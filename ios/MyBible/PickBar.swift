@@ -12,6 +12,7 @@ struct PickPanel<Tiles: View>: View {
     let hint: String
     var up: (() -> Void)? = nil
     let close: () -> Void
+    var top = false                   // at the top of the page, when what is picked is at the bottom
     @ViewBuilder let tiles: Tiles
     @AppStorage("recentColors") private var recent = "g b y"
     @State private var all = false
@@ -45,9 +46,9 @@ struct PickPanel<Tiles: View>: View {
             withAnimation(.snappy) { dy = 0 }
         })
         .offset(y: dy)
-        .padding(.horizontal, 8).padding(.bottom, 8)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .ignoresSafeArea(.container, edges: .bottom)
+        .padding(.horizontal, 8).padding(.vertical, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: top ? .top : .bottom)
+        .ignoresSafeArea(.container, edges: top ? [] : .bottom)
     }
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 36, style: .continuous) }
 

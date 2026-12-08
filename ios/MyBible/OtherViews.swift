@@ -179,10 +179,19 @@ struct MarksView: View {
     @Environment(\.dismiss) private var dismiss
     let open: (Int, Int, Int?) -> Void
     @State private var filter = "all"
+    @AppStorage("marksBooks") private var books = false
+    /// The books with highlights, the one marked last first.
+    private var inBooks: [(id: String, title: String, author: String, l: [BookMark])] {
+        Dictionary(grouping: m.hi.values.filter { filter == "all" || (filter == "note" ? !$0.note.isEmpty : $0.color == filter) }, by: \.k)
+            .map { (id: $0.key, title: $0.value[0].title, author: $0.value[0].author, l: $0.value.sorted { ($0.i, $0.s) < ($1.i, $1.s) }) }
+            .sorted { ($0.l.map(\.made).max() ?? 0) > ($1.l.map(\.made).max() ?? 0) }
+    }
+    private func book(_ x: BookMark) -> Book? { let s = Shelf.shared; if let b = s.byKey[x.k] { return b }; let n = m.namesNow(x.fn); return s.books.first { n.contains($0.file) && ($0.kind == "pdf") == x.pdf } }
     var body: some View {
         let list = m.marks.values.filter { filter == "all" || (filter == "note" ? !$0.note.isEmpty : $0.color == filter) }.sorted { ($0.b, $0.c, $0.v) < ($1.b, $1.c, $1.v) }
         NavigationStack {
             List {
+                Picker("", selection: $books) { Text("Verses").tag(false); Text("Books").tag(true) }.pickerStyle(.segmented).listRowBackground(Color.clear).listRowSeparator(.hidden).listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         chip("all", "All", nil)
@@ -190,6 +199,14 @@ struct MarksView: View {
                         chip("note", "With notes", nil)
                     }
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                if books {
+                    let g = inBooks
+                    if g.isEmpty { Text(m.hi.isEmpty ? "Hold a word while reading a book, then pick a colour. It shows here." : "Nothing matches this filter.").foregroundStyle(p.muted).listRowBackground(Color.clear) }
+                    ForEach(g, id: \.id) { b in
+                        Section { ForEach(b.l) { x in Button { if let k = book(x) { BookAsk(k, x).show(m) { m.tab = .bible; m.ask = .marks } } } label: { BookMarkRow(x: x) }.modifier(BookMarkMenu(x: x)).listRowBackground(p.pane) } }
+                            header: { Text(BookMark.ref(b.title, b.author)).textCase(nil).font(.system(size: 14, weight: .semibold)).foregroundStyle(p.ink) }
+                    }
+                } else {
                 if list.isEmpty { Text(m.marks.isEmpty ? "Tap any verse while reading to highlight it, or tap More to add a note." : "Nothing matches this filter.").foregroundStyle(p.muted).listRowBackground(Color.clear) }
                 ForEach(Array(list.enumerated()), id: \.offset) { _, mk in
                     Button { open(mk.b, mk.c - 1, mk.v) } label: {
@@ -201,6 +218,7 @@ struct MarksView: View {
                             if !mk.note.isEmpty { Text(mk.note).font(.system(size: 13.5)).foregroundStyle(p.muted).padding(.leading, 10).overlay(alignment: .leading) { Rectangle().fill(p.line).frame(width: 2) } }
                         }
                     }.listRowBackground(p.pane)
+                }
                 }
             }
             .scrollContentBackground(.hidden).background(GlassBack())

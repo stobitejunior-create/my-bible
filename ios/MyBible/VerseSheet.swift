@@ -11,6 +11,7 @@ struct VerseSheet: View {
     let open: (Int, Int, Int?) -> Void
     let strongs: (String, String) -> Void
     @State private var allVersions = false
+    @State private var books = false
     @State private var found: Extras?
 
     var body: some View {
@@ -20,6 +21,9 @@ struct VerseSheet: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(VerseText.plain(raw)).font(Fonts.font(m.font, 18)).foregroundStyle(p.ink).lineSpacing(5).padding(.bottom, 6)
 
+                    if Shelf.shared.hasFolder {
+                        Button { books = true } label: { HStack { Label("In your books", systemImage: "books.vertical").font(.system(size: 16, weight: .medium)); Spacer(); Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(p.faint) }.foregroundStyle(p.ink).padding(.horizontal, 16).frame(height: 50).contentShape(Rectangle()).pane(p, RoundedRectangle(cornerRadius: 14, style: .continuous)) }.buttonStyle(.plain).padding(.top, 12)
+                    }
                     if let x {
                     if !x.words.isEmpty {
                         label(m.ver.strongs ? "Strong’s" : "Strong’s (KJV)")
@@ -65,6 +69,7 @@ struct VerseSheet: View {
             .navigationTitle(Bible.ref(b, c, verse)).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .task { if found == nil { found = await Extras.get(k) } }
+            .sheet(isPresented: $books) { LibrarySearchSheet(verse: (b, c, verse)).carry(m, p) }
         }
         .tint(p.accent)
     }

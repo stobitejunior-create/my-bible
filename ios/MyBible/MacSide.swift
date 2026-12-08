@@ -28,69 +28,59 @@ struct MacSide: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
     @AppStorage("libTab") private var lib = "reading"
-    @State private var open: Int? = nil      // the book whose chapters show
     var body: some View {
-        ScrollViewReader { r in
+        VStack(spacing: 0) {
+            search.padding(.horizontal, 12).padding(.top, 14).padding(.bottom, 10)
             ScrollView {
-                VStack(alignment: .leading, spacing: 1) {
-                    head("Bible")
-                    row("Read", "book", m.tab == .bible) { m.tab = .bible; m.bibleTapped() }
-                    row("Search", "magnifyingglass", false) { ask(.search) }
-                    row("Highlights and notes", "highlighter", false, m.marks.count) { ask(.marks) }
-                    row("Bookmarks", "bookmark", false, m.bookmarks.count) { ask(.bookmarks) }
+                VStack(alignment: .leading, spacing: 2) {
+                    row("Read", "book", m.tab == .bible, "\(Bible.names[m.book]) \(m.chapter + 1)") { m.tab = .bible; m.bibleTapped() }
+                    row("Highlights", "highlighter", false, count(m.marks.count)) { ask(.marks) }
+                    row("Bookmarks", "bookmark", false, count(m.bookmarks.count)) { ask(.bookmarks) }
                     row("History", "clock", false) { ask(.history) }
                     row("Shuffle", "shuffle", m.tab == .shuffle) { m.tab = .shuffle }
                     head("Library")
-                    ForEach([("Reading", "book.pages", "reading"), ("Books", "books.vertical", "books"), ("Authors", "person.text.rectangle", "authors")], id: \.2) { x in
+                    ForEach([("Reading", "bookmark.square", "reading"), ("Books", "books.vertical", "books"), ("Authors", "person.crop.circle", "authors")], id: \.2) { x in
                         row(x.0, x.1, m.tab == .library && lib == x.2) { lib = x.2; m.tab = .library; m.libHome += 1 }
                     }
                     head("Shepherding")
-                    ForEach([("Dashboard", "checklist", "dash"), ("People", "person.2", "people"), ("Church", "building.columns", "church")], id: \.2) { x in
+                    ForEach([("Dashboard", "square.grid.2x2", "dash"), ("People", "person.2", "people"), ("Church", "building.columns", "church")], id: \.2) { x in
                         row(x.0, x.1, m.tab == .shepherd && m.shepPart == x.2) { m.openShepherd(x.2) }
                     }
-                    head("Old Testament"); ForEach(0..<39, id: \.self) { book($0) }
-                    head("New Testament"); ForEach(39..<66, id: \.self) { book($0) }
-                }.padding(.horizontal, 12).padding(.bottom, 24)
+                }.padding(.horizontal, 12).padding(.bottom, 16)
             }
-            .scrollIndicators(.never)
+            .scrollIndicators(.never).scrollBounceBehavior(.basedOnSize)
+            row("Settings", "gearshape", false) { ask(.settings) }.padding(.horizontal, 12).padding(.vertical, 12)
         }
         .background { p.side.ignoresSafeArea() }
         .overlay(alignment: .trailing) { Rectangle().fill(p.line).frame(width: 1).ignoresSafeArea() }
     }
     private func ask(_ a: MenuAsk) { m.tab = .bible; m.ask = a }
-    private func head(_ t: String) -> some View { Text(t).font(.system(size: 14, weight: .semibold)).foregroundStyle(p.faint).padding(.leading, 10).padding(.top, 18).padding(.bottom, 5).accessibilityAddTraits(.isHeader) }
-    private func row(_ t: String, _ icon: String, _ on: Bool, _ n: Int = 0, _ go: @escaping () -> Void) -> some View {
-        SideRow(on: on, go: go) {
-            Image(systemName: icon).font(.system(size: 17)).foregroundStyle(on ? .white : p.accent).frame(width: 26)
-            Text(t).lineLimit(1); Spacer(minLength: 0)
-            if n > 0 { Text("\(n)").font(.system(size: 14)).monospacedDigit().foregroundStyle(on ? .white.opacity(0.8) : p.faint) }
-        }
+    private func count(_ n: Int) -> String { n > 0 ? "\(n)" : "" }
+    private var search: some View {
+        Button { ask(.search) } label: {
+            HStack(spacing: 8) { Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .medium)); Text("Search").font(.system(size: 15)); Spacer(minLength: 0) }
+                .foregroundStyle(p.muted).padding(.horizontal, 11).frame(height: 36)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(p.ink.opacity(0.06))).contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
-    @ViewBuilder private func book(_ b: Int) -> some View {
-        let here = m.tab == .bible && m.book == b
-        SideRow(on: false, go: { withAnimation(.snappy(duration: 0.2)) { open = open == b ? nil : b } }) {
-            Text(Bible.names[b]).fontWeight(here ? .semibold : .regular).foregroundStyle(here ? p.accent : p.ink).lineLimit(1); Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(p.faint).rotationEffect(.degrees(open == b ? 90 : 0))
-        }.id(b)
-        if open == b {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 6), spacing: 4) {
-                ForEach(0..<Bible.chapters(b), id: \.self) { c in
-                    let on = here && m.chapter == c
-                    Button { m.tab = .bible; m.jump = Spot(b: b, c: c, v: 0, t: m.now) } label: { Text("\(c + 1)").font(.system(size: 14, weight: on ? .semibold : .regular)).monospacedDigit().foregroundStyle(on ? .white : p.ink).frame(maxWidth: .infinity).frame(height: 32).background(RoundedRectangle(cornerRadius: 7).fill(on ? p.accent : p.ink.opacity(0.05))) }
-                        .buttonStyle(.plain).accessibilityLabel("\(Bible.names[b]) \(c + 1)")
-                }
-            }.padding(.horizontal, 6).padding(.vertical, 6)
-        }
-    }
+    private func head(_ t: String) -> some View { Text(t).font(.system(size: 13, weight: .semibold)).foregroundStyle(p.muted).padding(.leading, 11).padding(.top, 22).padding(.bottom, 5).accessibilityAddTraits(.isHeader) }
+    private func row(_ t: String, _ icon: String, _ on: Bool, _ side: String = "", _ go: @escaping () -> Void) -> some View { SideRow(name: t, icon: icon, on: on, side: side, go: go) }
 }
-private struct SideRow<C: View>: View {
+/// An icon and a name. The one you are on has a soft back, and its icon is filled in.
+private struct SideRow: View {
     @Environment(\.palette) private var p
-    let on: Bool; let go: () -> Void; @ViewBuilder let c: () -> C
+    let name: String, icon: String, on: Bool, side: String, go: () -> Void
     @State private var over = false
     var body: some View {
         Button(action: go) {
-            HStack(spacing: 8, content: c).font(.system(size: 17)).foregroundStyle(on ? .white : p.ink).padding(.horizontal, 10).frame(height: 36)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(on ? p.accent : over ? p.ink.opacity(0.06) : .clear)).contentShape(Rectangle())
+            HStack(spacing: 11) {
+                Image(systemName: icon).symbolVariant(on ? .fill : .none).font(.system(size: 17)).foregroundStyle(on ? p.accent : p.ink.opacity(0.7)).frame(width: 24)
+                Text(name).font(.system(size: 16, weight: on ? .semibold : .regular)).foregroundStyle(p.ink).lineLimit(1).layoutPriority(1)
+                Spacer(minLength: 0)
+                if !side.isEmpty { Text(side).font(.system(size: 13)).monospacedDigit().foregroundStyle(p.muted).lineLimit(1) }
+            }
+            .padding(.horizontal, 11).frame(height: 38)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(p.ink.opacity(on ? 0.085 : over ? 0.045 : 0))).contentShape(Rectangle())
         }.buttonStyle(.plain).onHover { over = $0 }.accessibilityAddTraits(on ? .isSelected : [])
     }
 }

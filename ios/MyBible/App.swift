@@ -30,7 +30,7 @@ struct Root: View {
     var body: some View {
         let p = Palette.of(m.theme, scheme)
         HStack(spacing: 0) {
-        if Mac.on && !m.sideOff && !(m.fullScreen && m.tab == .bible) { MacSide().frame(width: 290).zIndex(1).transition(.move(edge: .leading)) }
+        if Mac.on && !m.sideOff && !(m.fullScreen && m.tab == .bible) { MacSide().frame(width: 264).zIndex(1).transition(.move(edge: .leading)) }
         ZStack {
             ReaderView().modifier(TabPage(on: m.tab == .bible))
             if opened.contains(.library) { LibraryView().modifier(TabPage(on: m.tab == .library)) }

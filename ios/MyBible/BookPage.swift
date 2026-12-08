@@ -90,10 +90,9 @@ struct BookPage: View {
     @State private var away = false        // still in iCloud
     private var copies: [Book] { Shelf.shared.copies(book) }
     private var here: Book { Shelf.shared.front(book) }       // the copy that stands on the shelf
-    private var shelf: [Book] {
-        let l = Shelf.shared.byAuthor.first { $0.name == book.author }?.books ?? []
-        return l.count > 1 && l.contains(here) ? l : Array(Shelf.shared.byTitle.drop { $0.id != here.id }.prefix(20))
-    }
+    /// The author's books, this one too: the arrow keys go through them.
+    private var shelf: [Book] { book.author.isEmpty ? [here] : Shelf.shared.byAuthor.first { $0.name == book.author }?.books ?? [here] }
+    private var others: [Book] { shelf.filter { $0.id != here.id } }
     var body: some View {
         GeometryReader { g in
             let wide = g.size.width > 760
@@ -104,7 +103,7 @@ struct BookPage: View {
                         .padding(.horizontal, wide ? 48 : 26).padding(.top, wide ? max(36, (g.size.height - 620) / 2) : 26).padding(.bottom, NavBar.room + 30)
                         .frame(maxWidth: .infinity)
                 }
-                if wide { side.frame(width: 168).padding(.top, 1) }       // the 1 keeps it below the buttons at the top
+                if wide, !others.isEmpty { side.frame(width: 168).padding(.top, 1) }       // the 1 keeps it below the buttons at the top
             }
         }
         .background(GlassBack())
@@ -176,27 +175,22 @@ struct BookPage: View {
         }
     }
     private var side: some View {
-        ScrollViewReader { r in
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(shelf) { b in
-                        Button { withAnimation(.snappy) { book = b } } label: {
-                            VStack(spacing: 10) {
-                                StandingBook(book: b, corner: 3).frame(width: 74)
-                                Text(b.title.components(separatedBy: ": ")[0]).font(.system(size: 11, weight: .semibold)).foregroundStyle(p.ink).multilineTextAlignment(.center).lineLimit(2)
-                            }
-                            .padding(.horizontal, 14).frame(maxWidth: .infinity).frame(height: 186)      // all the same, so a long shelf opens at the right book
-                            .background(b.id == here.id ? p.ink.opacity(0.05) : .clear)
-                            .overlay(alignment: .leading) { if b.id == here.id { Rectangle().fill(p.accent).frame(width: 3) } }
-                            .contentShape(Rectangle())
-                        }.buttonStyle(.plain).id(b.id)
-                    }
-                }.padding(.bottom, NavBar.room + 20)
-            }
-            .modifier(NoTopEdge())
-            .overlay(alignment: .leading) { Rectangle().fill(p.line).frame(width: 1) }
-            .task { try? await Task.sleep(for: .milliseconds(80)); r.scrollTo(here.id, anchor: .center) }
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                Text("More by \(book.author)").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.muted).multilineTextAlignment(.center).padding(.horizontal, 12).padding(.top, 14).padding(.bottom, 4)
+                ForEach(others) { b in
+                    Button { withAnimation(.snappy) { book = b } } label: {
+                        VStack(spacing: 10) {
+                            StandingBook(book: b, corner: 3).frame(width: 74)
+                            Text(b.title.components(separatedBy: ": ")[0]).font(.system(size: 11, weight: .semibold)).foregroundStyle(p.ink).multilineTextAlignment(.center).lineLimit(2)
+                        }
+                        .padding(.horizontal, 14).frame(maxWidth: .infinity).frame(height: 186).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+            }.padding(.bottom, NavBar.room + 20)
         }
+        .modifier(NoTopEdge())
+        .overlay(alignment: .leading) { Rectangle().fill(p.line).frame(width: 1) }
     }
 }
 /// Without the pale strip the system puts behind the title bar.

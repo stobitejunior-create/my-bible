@@ -23,5 +23,8 @@ for id in $IDS; do
   xcodebuild -project ios/MyBible.xcodeproj -scheme MyBible -configuration Release -destination "id=$id" -derivedDataPath "$DD" \
     -allowProvisioningUpdates -allowProvisioningDeviceRegistration build -quiet 2>&1 | grep -E "error" || true
   echo "Installing on $id…"
-  xcrun devicectl device install app --device "$id" "$APP" >/dev/null && echo "  installed ✓" || echo "  couldn’t install (is it unlocked and trusted? Developer Mode on? Settings → Privacy & Security)"
+  xcrun devicectl device install app --device "$id" "$APP" >/dev/null && { echo "  installed ✓"; OK=1; } || echo "  couldn’t install (is it unlocked and trusted? Developer Mode on? Settings → Privacy & Security)"
 done
+# Remember this version for the automatic 7-day renewal (Stobite Notify/ios/renew).
+RENEW="$HOME/Developer/Stobite Notify/ios/renew/renew.py"
+[[ -n "${OK:-}" && -f "$RENEW" ]] && python3 "$RENEW" --keep bible "$APP" || true

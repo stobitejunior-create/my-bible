@@ -101,8 +101,9 @@ final class AppModel {
         }
         persist()
     }
-    func next(_ d: Int) -> (Int, Int)? {
-        var b = book, c = chapter + d
+    func next(_ d: Int) -> (Int, Int)? { next(d, book, chapter) }
+    func next(_ d: Int, _ b0: Int, _ c0: Int) -> (Int, Int)? {
+        var b = b0, c = c0 + d
         if c < 0 { b -= 1; guard b >= 0 else { return nil }; c = Bible.chapters(b) - 1 }
         else if c >= Bible.chapters(b) { b += 1; guard b < 66 else { return nil }; c = 0 }
         return (b, c)

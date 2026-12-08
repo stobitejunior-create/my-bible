@@ -34,6 +34,68 @@ enum Pages {
     }
 }
 
-/// How far a sideways swipe has pulled the page. On its own, so only the page's position follows the finger.
-@Observable final class Pull { var x: CGFloat = 0 }
+// MARK: turning
+/// One chapter's page. The ones on either side are on the desk too, out of sight, so a swipe only has to move them.
+struct Place: Hashable, Identifiable {
+    let ver: String, b: Int, c: Int
+    var id: Self { self }
+    /// Where it comes in the whole Bible, so pages can be put side by side.
+    var at: Int { Self.starts[b] + c }
+    private static let starts: [Int] = { var n = 0; return (0..<66).map { b in defer { n += Bible.chapters(b) }; return n } }()
+}
+/// What each page on the desk knows about itself. Not observed.
+@MainActor final class Desk {
+    final class Page { let map = WordMap(); weak var scroll: UIScrollView? }
+    private var pages: [Place: Page] = [:]
+    var size = CGSize.zero
+    func page(_ p: Place) -> Page { if let x = pages[p] { return x }; let x = Page(); pages[p] = x; return x }
+    func keep(_ l: [Place]) { for k in pages.keys where !l.contains(k) { pages[k] = nil } }
+}
+
+/// How far the pages are pulled sideways. On its own, so only their position follows the finger. After the finger lifts, a spring
+/// carries on at the finger's speed; it is worked out here frame by frame, so a page can be caught again while it still moves.
+@MainActor @Observable final class Pull: NSObject {
+    var x: CGFloat = 0
+    @ObservationIgnored private(set) var busy = false       // held or moving: leave heavy work for later
+    @ObservationIgnored private var v: CGFloat = 0
+    @ObservationIgnored private var last = 0.0
+    @ObservationIgnored private var link: CADisplayLink?
+    func hold() { link?.invalidate(); link = nil; busy = true }
+    func release(_ speed: CGFloat) {
+        hold(); v = speed; last = 0
+        let l = CADisplayLink(target: self, selector: #selector(step)); l.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        l.add(to: .main, forMode: .common); link = l
+    }
+    @objc private func step(_ l: CADisplayLink) {
+        let t = last == 0 ? l.targetTimestamp - l.timestamp : min(1 / 30, l.targetTimestamp - last); last = l.targetTimestamp       // a late frame never makes it leap
+        let w: CGFloat = 15, k = v + w * x, e = exp(-w * t)
+        let nx = (x + k * t) * e; v = (v - w * k * t) * e
+        if abs(nx) < 0.4, abs(v) < 12 { x = 0; link?.invalidate(); link = nil; busy = false } else { x = nx }
+    }
+}
 struct Pulled: ViewModifier { let pull: Pull; func body(content: Content) -> some View { content.offset(x: pull.x) } }
+
+/// A sideways swipe, with a finger or two fingers on a trackpad. Once it is sideways the page doesn't scroll, and the other way round.
+struct SideSwipe: UIGestureRecognizerRepresentable {
+    let allowed: () -> Bool
+    let moved: (UIGestureRecognizer.State, CGFloat, CGFloat) -> Void      // how far, how fast
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var allowed: () -> Bool = { true }
+        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            guard let g = g as? UIPanGestureRecognizer, allowed() else { return false }
+            let t = g.translation(in: nil), v = g.velocity(in: nil), d = t == .zero ? v : t
+            return abs(d.x) > abs(d.y) * 1.2
+        }
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy o: UIGestureRecognizer) -> Bool { o is UIPanGestureRecognizer && o.view is UIScrollView }
+    }
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let g = UIPanGestureRecognizer(); g.delegate = context.coordinator; g.maximumNumberOfTouches = 1; g.allowedScrollTypesMask = .continuous
+        context.coordinator.allowed = allowed; return g
+    }
+    func updateUIGestureRecognizer(_ g: UIPanGestureRecognizer, context: Context) { context.coordinator.allowed = allowed }
+    func handleUIGestureRecognizerAction(_ g: UIPanGestureRecognizer, context: Context) {
+        if g.state == .began { g.setTranslation(.zero, in: nil) }        // start from here, without a jump
+        moved(g.state, g.translation(in: nil).x, g.velocity(in: nil).x)
+    }
+}

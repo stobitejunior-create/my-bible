@@ -13,7 +13,11 @@ struct ReaderView: View {
     @State private var slides = false
     @State private var wordMenu: WordSpot? = nil     // the word being held, or the one whose Strong's is open
     @State private var wordSel: WordSel? = nil       // words picked for highlighting (handles showing)
-    @State private var map = WordMap()
+    @State private var desk = Desk()
+    @State private var near: [Place] = []            // the pages made so far, besides the one being read
+    @State private var cut: [Place: Int] = [:]       // pages with only their first verses so far: enough to fill the screen
+    @State private var wide: CGFloat = 0
+    @State private var pullFrom: CGFloat = 0
     @State private var anchor: (s: WordSpot, at: CGPoint, moved: Bool)? = nil   // the word first held
     @State private var grab: CGSize? = nil           // from the finger to the word the handle is on
     @GestureState private var dragging = false
@@ -29,7 +33,6 @@ struct ReaderView: View {
     @State private var barHidden = false
     @State private var lastY: CGFloat = 0
     @State private var pull = Pull()
-    @State private var turnDir = 1
     @State private var flash: Int? = nil
     @State private var scrollTo: Int? = nil
     @State private var said: String? = nil           // a few words shown for a moment after a change
@@ -41,10 +44,16 @@ struct ReaderView: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             GlassBack(quiet: true)
-            chapterScroll
-                .id("\(m.book).\(m.chapter).\(m.version)")
-                .transition(.asymmetric(insertion: .move(edge: turnDir > 0 ? .trailing : .leading), removal: .move(edge: turnDir > 0 ? .leading : .trailing)))
-                .modifier(Pulled(pull: pull))
+            ZStack {
+                ForEach(places) { x in
+                    let live = x == here
+                    chapterPage(x, live).offset(x: CGFloat(x.at - here.at) * wide).allowsHitTesting(live).accessibilityHidden(!live).transition(.opacity)
+                }
+            }
+            .modifier(Pulled(pull: pull))
+            .contentShape(Rectangle())
+            .gesture(SideSwipe(allowed: { !picking && m.tab == .bible }, moved: swiped))
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { desk.size = $0; if wide != $0.width { wide = $0.width } }
             // Only this part is animated: the page itself changes at once.
             ZStack(alignment: .bottom) { bottom }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 .animation(.snappy(duration: 0.2), value: selected.isEmpty).animation(.snappy(duration: 0.2), value: wordSel == nil)
@@ -108,6 +117,27 @@ struct ReaderView: View {
             turn(1)
             Task { try? await Task.sleep(for: .milliseconds(700)); listen() }
         } }
+    }
+
+    // MARK: the pages
+    private var here: Place { Place(ver: m.version, b: m.book, c: m.chapter) }
+    /// The one being read, and those beside it.
+    private var places: [Place] { let h = here; return ([h] + near.filter { $0 != h && $0.ver == h.ver && abs($0.at - h.at) <= 2 }).sorted { $0.at < $1.at } }
+    private var map: WordMap { desk.page(here).map }
+    private func beside(_ d: Int) -> Place? { m.next(d).map { Place(ver: m.version, b: $0.0, c: $0.1) } }
+    /// Put a page on the desk, with just enough verses to fill the screen.
+    private func add(_ x: Place) {
+        guard !near.contains(x), x != here else { return }
+        let w = max(200, min(desk.size.width, readWidth) - 80), f = m.fontSize
+        var h = 0.0, n = 0
+        for v in Pages.get(x.ver, x.b, x.c, style) where !m.godOn || VerseText.hasGod(v.raw) { if h > desk.size.height + 60 { break }; n += 1; h += (Double(v.body.characters.count) * f * 0.42 / w).rounded(.up) * f * 1.4 + 10 }
+        cut[x] = max(1, n); near.append(x)
+    }
+    /// The page being read changed: keys, auto-scroll and the bar follow it.
+    private func took(top: Bool) {
+        let s = desk.page(here).scroll
+        if top, let s { s.setContentOffset(CGPoint(x: 0, y: Pager.top(s)), animated: false) }
+        pager.view = s; auto.page = s; lastY = s?.contentOffset.y ?? 0
     }
 
     @ViewBuilder private var bottom: some View {
@@ -276,57 +306,57 @@ struct ReaderView: View {
     }
 
     // MARK: the chapter
-    private var chapterScroll: some View {
-        ScrollViewReader { proxy in
+    private func chapterPage(_ x: Place, _ live: Bool) -> some View {
+        let most = cut[x] ?? .max, selected = live ? selected : [], shownSel = live ? shownSel : nil, flash = live ? flash : nil, saying = live ? speaker.verse : nil, map = desk.page(x).map
+        return ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if m.godOn { Text("God’s words only").font(.system(size: 13, weight: .medium)).foregroundStyle(p.muted).padding(.leading, m.paragraphs ? 0 : 34).padding(.bottom, 12) }
-                    let verses = Pages.get(m.version, m.book, m.chapter, style)
+                    let verses = Pages.get(x.ver, x.b, x.c, style)
                     let cmp = m.compare.isEmpty || m.compare == m.version ? nil : Bible.version(m.compare)
-                    let cmpVerses = cmp.map { Pages.get($0.id, m.book, m.chapter, VerseText.Style(red: p.red.opacity(0.8), ink: p.muted, faint: p.faint, underline: .clear, showRed: m.redLetters && $0.marked, strongs: false, godOnly: false), words: false) } ?? []
+                    let cmpVerses = cmp.map { Pages.get($0.id, x.b, x.c, VerseText.Style(red: p.red.opacity(0.8), ink: p.muted, faint: p.faint, underline: .clear, showRed: m.redLetters && $0.marked, strongs: false, godOnly: false), words: false) } ?? []
                     let shown = verses.filter { !m.godOn || VerseText.hasGod($0.raw) }
                     if m.godOn && shown.isEmpty {
                         Text("No words spoken directly by God are recorded in this chapter.").font(.system(size: 15)).foregroundStyle(p.muted).padding(.top, 10)
                     }
                     if m.paragraphs && cmp == nil {
-                        ForEach(flow(shown), id: \.first!.i) { part in
+                        ForEach(paragraphs(shown, most), id: \.first!.i) { part in
                             if !m.godOn, let t = part[0].title { Text(t).font(Fonts.font(m.font, m.fontSize * 0.86).italic()).foregroundStyle(p.muted).padding(.bottom, 10) }
-                            FlowRow(verses: part.map { x in
-                                let n = x.i + 1, mk = m.mark(m.book, m.chapter, n)
-                                return FlowVerse(n: n, text: selected.contains(n) ? x.bare : x.text, whole: mk.flatMap { Highlights.of($0.color)?.fill(p) }, fills: wordFills(x.raw, mk), sel: shownSel?.range(n, x.count),
-                                                 picked: selected.contains(n), tint: flash == n || speaker.verse == n ? p.accent.opacity(0.12) : nil, note: !(mk?.note ?? "").isEmpty)
+                            FlowRow(verses: part.map { v in
+                                let n = v.i + 1, mk = m.mark(x.b, x.c, n)
+                                return FlowVerse(n: n, text: selected.contains(n) ? v.bare : v.text, whole: mk.flatMap { Highlights.of($0.color)?.fill(p) }, fills: wordFills(v.raw, mk), sel: shownSel?.range(n, v.count),
+                                                 picked: selected.contains(n), tint: flash == n || saying == n ? p.accent.opacity(0.12) : nil, note: !(mk?.note ?? "").isEmpty)
                             }, map: map, onPress: press, onTap: tap).id(part[0].i + 1)
                         }
                     } else {
-                        ForEach(shown, id: \.i) { x in
-                            let i = x.i
-                            if !m.godOn, let t = x.title { Text(t).font(Fonts.font(m.font, m.fontSize * 0.86).italic()).foregroundStyle(p.muted).padding(.bottom, 10).padding(.leading, 34) }
-                            let mk = m.mark(m.book, m.chapter, i + 1)
-                            VerseRow(v: x, fills: wordFills(x.raw, mk), sel: shownSel?.range(i + 1, x.count), map: map, onPress: { st, pt in press(i + 1, st, pt) },
+                        ForEach(shown.prefix(most), id: \.i) { v in
+                            let i = v.i
+                            if !m.godOn, let t = v.title { Text(t).font(Fonts.font(m.font, m.fontSize * 0.86).italic()).foregroundStyle(p.muted).padding(.bottom, 10).padding(.leading, 34) }
+                            let mk = m.mark(x.b, x.c, i + 1)
+                            VerseRow(v: v, fills: wordFills(v.raw, mk), sel: shownSel?.range(i + 1, v.count), map: map, onPress: { st, pt in press(i + 1, st, pt) },
                                      second: cmpVerses[safe: i], secondLabel: cmp?.abbr ?? "", wide: hsize == .regular, mark: mk,
-                                     selected: selected.contains(i + 1), flash: flash == i + 1 || speaker.verse == i + 1)
+                                     selected: selected.contains(i + 1), flash: flash == i + 1 || saying == i + 1)
                                 .equatable()
                                 .id(i + 1)
                                 .onTapGesture { tap(i + 1) }
                         }
                     }
-                    footer.padding(.top, 40)
+                    if most >= shown.count { footer(x).padding(.top, 40) }
                 }
                 .frame(maxWidth: readWidth, alignment: .leading)
-                .overlay { wordOverlay }
+                .overlay { if live { wordOverlay } }
                 .coordinateSpace(.named("chapter"))
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in wordMenu = nil; wordSel = nil }
-                .background(alignment: .top) { PageFinder { auto.page = $0; pager.view = $0 }.frame(width: 1, height: 1) }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in if x == here { wordMenu = nil; wordSel = nil } }
+                .background(alignment: .top) { PageFinder { desk.page(x).scroll = $0; if x == here { auto.page = $0; pager.view = $0 } }.frame(width: 1, height: 1) }
                 .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 200)
                 .frame(maxWidth: .infinity)
             }
             .scrollIndicators(.hidden)
             .scrollDisabled(holding)
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in onScroll(y) }
-            .simultaneousGesture(swipe)
-            .onAppear { if let v = scrollTo { proxy.scrollTo(row(v), anchor: .center); flashVerse(v); scrollTo = nil } }
-            .onChange(of: scrollTo) { _, v in if let v { withAnimation { proxy.scrollTo(row(v), anchor: .center) }; flashVerse(v); scrollTo = nil } }
-            .onChange(of: speaker.verse) { _, v in if let v { withAnimation(.easeInOut(duration: 0.5)) { proxy.scrollTo(row(v), anchor: UnitPoint(x: 0.5, y: 0.35)) } } }
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in if x == here { onScroll(y) } }
+            .onAppear { if x == here, let v = scrollTo { proxy.scrollTo(row(v), anchor: .center); flashVerse(v); scrollTo = nil } }
+            .onChange(of: scrollTo) { _, v in if x == here, let v { withAnimation { proxy.scrollTo(row(v), anchor: .center) }; flashVerse(v); scrollTo = nil } }
+            .onChange(of: speaker.verse) { _, v in if x == here, let v { withAnimation(.easeInOut(duration: 0.5)) { proxy.scrollTo(row(v), anchor: UnitPoint(x: 0.5, y: 0.35)) } } }
         }
     }
     /// The words picked, or the one word being held.
@@ -372,18 +402,27 @@ struct ReaderView: View {
     private func flow(_ l: [PageVerse]) -> [[PageVerse]] {
         FlowRow.split(l, ends: { x in String(x.body.characters).last { !" ”’\"')]".contains($0) }.map { ".?!".contains($0) } ?? false }, starts: { !m.godOn && $0.title != nil })
     }
+    private func paragraphs(_ l: [PageVerse], _ most: Int) -> [[PageVerse]] { var n = 0; return Array(flow(l).prefix(while: { x in defer { n += x.count }; return n < most })) }
     /// Where to scroll for a verse: itself, or the paragraph it is in (the last one that starts at or before it).
     private func row(_ v: Int) -> Int {
         guard m.paragraphs, m.compare.isEmpty || m.compare == m.version else { return v }
         return flow(Pages.get(m.version, m.book, m.chapter, style).filter { !m.godOn || VerseText.hasGod($0.raw) }).last { $0[0].i < v }.map { $0[0].i + 1 } ?? v
     }
     private var style: VerseText.Style { VerseText.Style(red: p.red, ink: p.ink, faint: p.faint, underline: p.faint.opacity(0.7), showRed: m.redLetters && m.ver.marked, strongs: m.strongs && m.ver.strongs, godOnly: m.godOn) }
-    /// Make the chapters on either side ready, once this one has settled.
+    /// Once the page has stopped: the rest of this chapter, then the chapters on either side, a little at a time.
     private func ready() async {
-        try? await Task.sleep(for: .milliseconds(450)); if Task.isCancelled { return }
-        let v = m.version, st = style, near = [m.next(1), m.next(-1)].compactMap { $0 }
-        await Task.detached(priority: .utility) { for (b, c) in near { _ = Pages.get(v, b, c, st) }; _ = Bible.xrefs.count }.value
-        try? await Task.sleep(for: .milliseconds(600)); if Task.isCancelled { return }      // still here: get the other versions of this chapter too
+        func quiet() async -> Bool { repeat { try? await Task.sleep(for: .milliseconds(20)) } while pull.busy && !Task.isCancelled; return !Task.isCancelled }
+        let h = here, st = style
+        while let n = cut[h] { guard await quiet() else { return }; cut[h] = n + 12 >= Bible.chapter(h.ver, h.b, h.c).count ? nil : n + 12 }
+        let sides = [beside(1), beside(-1)].compactMap { $0 }
+        await Task.detached(priority: .userInitiated) { for x in sides { _ = Pages.get(x.ver, x.b, x.c, st) } }.value
+        while desk.size == .zero { guard await quiet() else { return } }
+        for x in sides { guard await quiet() else { return }; add(x) }
+        guard await quiet() else { return }
+        let keep = [h] + sides
+        near.removeAll { !keep.contains($0) }; for k in cut.keys where !keep.contains(k) { cut[k] = nil }; desk.keep(keep)
+        await Task.detached(priority: .utility) { _ = Bible.xrefs.count }.value
+        try? await Task.sleep(for: .milliseconds(900)); if Task.isCancelled { return }      // still here: get the other versions of this chapter too
         Extras.warm(m.book, m.chapter)
     }
     private func wordFills(_ raw: String, _ mk: Mark?) -> [Int: Color] {
@@ -395,10 +434,10 @@ struct ReaderView: View {
     }
     private func flashVerse(_ v: Int) { flash = v; Task { try? await Task.sleep(for: .seconds(1.4)); withAnimation(.easeOut(duration: 0.8)) { flash = nil } } }
 
-    private var footer: some View {
+    private func footer(_ x: Place) -> some View {
         HStack(spacing: 10) {
-            if let (b, c) = m.next(-1) { Button { turn(-1) } label: { Text("‹ \(Bible.ref(b, c))") }.buttonStyle(PillStyle(p: p)) }
-            if let (b, c) = m.next(1) { Button { turn(1) } label: { Text("\(Bible.ref(b, c)) ›") }.buttonStyle(PillStyle(p: p, primary: true)) }
+            if let (b, c) = m.next(-1, x.b, x.c) { Button { turn(-1) } label: { Text("‹ \(Bible.ref(b, c))") }.buttonStyle(PillStyle(p: p)) }
+            if let (b, c) = m.next(1, x.b, x.c) { Button { turn(1) } label: { Text("\(Bible.ref(b, c)) ›") }.buttonStyle(PillStyle(p: p, primary: true)) }
         }
         .padding(.leading, 34)
         .contentShape(Rectangle()).onTapGesture { peekExit() }
@@ -414,31 +453,39 @@ struct ReaderView: View {
     }
     /// Words are being picked, so a sideways drag belongs to the highlight, not the page.
     private var picking: Bool { holding || wordSel != nil || wordMenu != nil }
-    private var swipe: some Gesture {
-        DragGesture(minimumDistance: 24)
-            .onChanged { g in
-                let dx = g.translation.width, dy = g.translation.height
-                guard !picking else { if pull.x != 0 { pull.x = 0 }; return }
-                guard abs(dx) > abs(dy) * 1.6 else { return }
-                pull.x = m.next(dx < 0 ? 1 : -1) == nil ? dx / 4 : dx
-            }
-            .onEnded { g in
-                let dx = g.translation.width, dy = g.translation.height, v = g.predictedEndTranslation.width
-                if !picking, abs(dx) > abs(dy) * 1.6, abs(dx) > 70 || abs(v) > 260, m.next(dx < 0 ? 1 : -1) != nil { turn(dx < 0 ? 1 : -1) }
-                else { withAnimation(.snappy) { pull.x = 0 } }
-            }
+    private func swiped(_ state: UIGestureRecognizer.State, _ dx: CGFloat, _ v: CGFloat) {
+        switch state {
+        case .began:
+            pull.hold(); pullFrom = pull.x
+            if barHidden { barHidden = false }
+            for d in [1, -1] { if let x = beside(d) { add(x) } }       // nearly always there already
+        case .changed:
+            let x = pullFrom + dx
+            pull.x = x != 0 && m.next(x < 0 ? 1 : -1) == nil ? x / 4 : max(-wide * 1.9, min(wide * 1.9, x))
+        case .ended:
+            let far = min(wide * 0.35, 180)
+            let d = abs(v) > 250 ? (v * dx > 0 ? (v < 0 ? 1 : -1) : 0) : pull.x < -far ? 1 : pull.x > far ? -1 : 0       // a flick, or dragged far enough
+            if d != 0, m.next(d) != nil { turn(d, speed: v, top: false) } else { pull.release(v) }
+        default: pull.release(0)
+        }
     }
-    func turn(_ d: Int) {
-        guard let (b, c) = m.next(d) else { return }
-        turnDir = d; selected = []
-        withAnimation(.snappy(duration: 0.32)) { pull.x = 0; m.go(b, c) }
+    /// The next or previous chapter slides in. `top` is false for a swipe: a page you come back to is where you left it.
+    func turn(_ d: Int, speed: CGFloat = 0, top: Bool = true) {
+        guard let x = beside(d) else { return }
+        pull.hold(); add(x)
+        if !near.contains(here) { near.append(here) }
+        var t = Transaction(); t.disablesAnimations = true
+        withTransaction(t) { selected = []; m.go(x.b, x.c); pull.x += CGFloat(d) * wide }      // the same picture, counted from the new page
+        took(top: top); pull.release(speed)
+        if barHidden { Task { @MainActor in barHidden = false } }
     }
     func open(_ b: Int, _ c: Int, verse: Int? = nil) {
         sheet = nil; selected = []; m.tab = .bible
         if speaker.on { speaker.stop() }
         auto.stop()
-        turnDir = (b, c) > (m.book, m.chapter) ? 1 : -1
-        withAnimation(.snappy(duration: 0.3)) { m.go(b, c) }
+        near = []; cut = [:]
+        withAnimation(.easeOut(duration: 0.2)) { m.go(b, c) }
+        took(top: false)
         if let verse { Task { try? await Task.sleep(for: .milliseconds(450)); scrollTo = verse } }
     }
 

@@ -43,6 +43,13 @@ enum Highlights {
         c("n", "Brown", 0xa2845e, (0xa2845e, 0.24), (0xaa825a, 0.26)),
         c("k", "Grey", 0x8e8e93, (0x8e8e93, 0.24), (0x96989d, 0.24)),
     ]
+    /// A highlight as it looks on white paper, for a web page: "#ffe9a0".
+    static func paper(_ id: String) -> String {
+        guard let h = of(id) else { return "transparent" }
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(h.light).getRed(&r, green: &g, blue: &b, alpha: &a)
+        return "#" + [r, g, b].map { String(format: "%02x", Int(((1 - a + a * min(1, max(0, $0))) * 255).rounded())) }.joined()
+    }
     static func of(_ id: String) -> HighlightColor? { all.first { $0.id == id } }
 }
 

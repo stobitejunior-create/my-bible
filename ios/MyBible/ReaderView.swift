@@ -113,11 +113,11 @@ struct ReaderView: View {
     @ViewBuilder private var bottom: some View {
         if let ws = wordSel {
             if !holding {    // out of the way while a finger is picking words
-                WordBar(sel: ws, close: { withAnimation(.snappy) { wordSel = nil } }).transition(rise)
+                WordBar(sel: ws, close: { withAnimation(.snappy) { wordSel = nil } }, copied: { withAnimation(.snappy) { wordSel = nil }; copied() }).transition(rise)
             }
         } else if !selected.isEmpty {
             HighlightBar(verses: selected.sorted(), close: { selected = [] }, more: { v in sheet = .verse(v); selected = [] }, note: { v in sheet = .note(v); selected = [] },
-                         image: { t, r in sheet = .image(t, r); selected = [] }, listen: { v in selected = []; auto.stop(); listen(from: v) })
+                         image: { t, r in sheet = .image(t, r); selected = [] }, listen: { v in selected = []; auto.stop(); listen(from: v) }, copied: { selected = []; copied() })
                 .transition(rise)
         } else if speaker.on {
             ListenBar(speaker: speaker).padding(.bottom, hideNav ? 0 : NavBar.room).transition(.move(edge: .bottom).combined(with: .opacity))
@@ -363,6 +363,7 @@ struct ReaderView: View {
         let near = m.godOnly ? Bible.chapter(m.version, m.book, m.chapter).enumerated().filter { VerseText.hasGod($0.element) }.map { $0.offset + 1 }.min { abs($0 - v) < abs($1 - v) } : v
         if let near { Task { @MainActor in try? await Task.sleep(for: .milliseconds(60)); scrollTo = near } }
     }
+    private func copied() { UINotificationFeedbackGenerator().notificationOccurred(.success); say("Copied") }
     private func say(_ s: String) {
         sayTask?.cancel(); withAnimation(.snappy) { said = s }
         sayTask = Task { @MainActor in try? await Task.sleep(for: .seconds(1.4)); if !Task.isCancelled { withAnimation(.easeOut(duration: 0.4)) { said = nil } } }

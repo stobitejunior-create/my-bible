@@ -181,11 +181,14 @@ extension AppModel {
             return (v, map[r].filter { $0 >= 0 })
         }
     }
-    func pickedText(_ s: WordSel) -> String {
-        picked(s).map { p in
-            let t = VerseText.shown(Bible.verse(version, book, chapter, p.v)), ws = VerseText.words(t)
-            return p.idx.compactMap { i in ws[safe: i].map { String(t[$0]) } }.joined(separator: " ")
-        }.joined(separator: " ")
+    /// A verse's words, each with its highlight ("" = none). A colour on the word wins over one on the whole verse.
+    func coloredWords(_ v: Int) -> [(text: String, color: String)] {
+        let t = VerseText.shown(Bible.verse(version, book, chapter, v)), ws = VerseText.words(t), k = mark(book, chapter, v)
+        let cols = VerseText.wordColors(t, ws, k?.words ?? [])
+        return ws.indices.map { (String(t[ws[$0]]), cols[$0] ?? k?.color ?? "") }
+    }
+    func pickedWords(_ s: WordSel) -> [(text: String, color: String)] {
+        picked(s).flatMap { p in let ws = coloredWords(p.v); return p.idx.compactMap { ws[safe: $0] } }
     }
     func colorPicked(_ s: WordSel, _ color: String) { for p in picked(s) { colorWords(book, chapter, p.v, Set(p.idx), color) } }
 }

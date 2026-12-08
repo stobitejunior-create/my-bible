@@ -21,10 +21,12 @@ struct Quote {
     }
     var plain: String { ref + "\n" + text }
     func copy() {
-        var item: [String: Any] = [UTType.utf8PlainText.identifier: plain]
-        if let d = html.data(using: .utf8) { item[UTType.html.identifier] = d }
-        if let d = notes { item["com.apple.notes.richtext"] = d }
-        UIPasteboard.general.items = [item]
+        // In order, best first: apps take the first kind they know. (A dictionary of items has no fixed order, so Notes sometimes
+        // took the web page and lost the block quote.)
+        let kinds = [("com.apple.notes.richtext", notes), (UTType.html.identifier, Data(html.utf8)), (UTType.utf8PlainText.identifier, Data(plain.utf8))]
+        let item = NSItemProvider()
+        for (type, data) in kinds { if let data { item.registerDataRepresentation(forTypeIdentifier: type, visibility: .all) { done in done(data, nil); return nil } } }
+        UIPasteboard.general.setItemProviders([item], localOnly: false, expirationDate: nil)
     }
     private var html: String {
         func e(_ s: String) -> String { s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;") }

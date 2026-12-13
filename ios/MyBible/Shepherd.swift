@@ -23,12 +23,18 @@ struct Person: Identifiable, Equatable, Hashable {
     var defs = [7, 30, 7]                        // on "me" only: what you set for everyone, in the order of Duty
     var next = 0.0                               // a day you set to reach out (0 = none)
     var visitOn = 0.0                            // a visit you've planned (0 = none)
+    var prayAt = 0.0                             // a set day and time to pray for them, which then repeats (0 = none)
+    var prayRep = 0                              // how it repeats: days, 30/90/180 = months, 365 = a year
+    var visitAt = 0.0                            // a set day and time to visit, which then repeats (0 = none)
+    var visitRep = 0
     var away = false                             // put away (kept, but off the lists)
     var made = Date().timeIntervalSince1970 * 1000, t = 0.0
     var isMe: Bool { id == "me" }
     var first: String { name.split(separator: " ").first.map(String.init) ?? name }
     var initials: String { name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined().uppercased() }
     var looked: Bool { !care.isDisjoint(with: ["follow", "grow"]) }      // someone to reach out to and visit
+    /// A set day and time that repeats, for praying or visiting.
+    func plan(_ d: Duty) -> Repeat? { d == .pray && prayAt > 0 && prayRep > 0 ? Repeat(at: prayAt, every: prayRep) : d == .visit && visitAt > 0 && visitRep > 0 && !isMe ? Repeat(at: visitAt, every: visitRep) : nil }
 
     init(id: String = AppModel.newID(), name: String = "") { self.id = id; self.name = name; if id == "me" { care = ["pray"]; every = 0; visit = 0; pray = 1 } }
     init(_ id: String, _ d: [String: Any]) {
@@ -36,6 +42,7 @@ struct Person: Identifiable, Equatable, Hashable {
         self.init(id: id, name: s("name"))
         phone = s("phone"); about = s("about"); email = s("email"); address = s("address"); birthday = s("birthday"); work = s("work"); family = s("family"); group = s("group"); met = s("met")
         if id != "me" { care = Set(d["care"] as? [String] ?? []); every = Int(n("every", 7)); visit = Int(n("visit", 30)); pray = Int(n("pray", 7)) }
+        prayAt = n("prayAt", 0); prayRep = Int(n("prayRep", 0)); visitAt = n("visitAt", 0); visitRep = Int(n("visitRep", 0))
         steps = Set(d["steps"] as? [String] ?? []); next = n("next", 0); visitOn = n("visitOn", 0); away = d["away"] as? Bool ?? false; made = n("made", 0); t = n("t", 0)
         if id == "me" { pray = Int(n("pray", 1)) }
         if let d = d["defs"] as? [NSNumber], d.count == 3 { defs = d.map(\.intValue) }
@@ -44,7 +51,38 @@ struct Person: Identifiable, Equatable, Hashable {
     }
     var dict: [String: Any] {
         ["name": name, "phone": phone, "about": about, "email": email, "address": address, "birthday": birthday, "work": work, "family": family, "group": group, "met": met,
-         "care": care.sorted(), "steps": steps.sorted(), "every": every, "visit": visit, "pray": pray, "own": own.sorted(), "defs": defs, "next": next, "visitOn": visitOn, "away": away, "made": made, "t": t]
+         "care": care.sorted(), "steps": steps.sorted(), "every": every, "visit": visit, "pray": pray, "own": own.sorted(), "defs": defs, "next": next, "visitOn": visitOn, "prayAt": prayAt, "prayRep": prayRep, "visitAt": visitAt, "visitRep": visitRep, "away": away, "made": made, "t": t]
+    }
+}
+/// A day and time that comes round again: every so many days, or months (30, 90, 180), or a year (365).
+struct Repeat: Equatable { let at: Double, every: Int
+    static let choices = [1, 2, 7, 14, 30, 90, 365]
+    /// The k-th time, counting the first as 0.
+    func time(_ k: Int) -> Date? {
+        let c = Calendar.current, s = Date(ms: at)
+        return every == 365 ? c.date(byAdding: .year, value: k, to: s) : every % 30 == 0 ? c.date(byAdding: .month, value: k * every / 30, to: s) : c.date(byAdding: .day, value: k * every, to: s)
+    }
+    /// The first time on or after a day.
+    func next(_ day: Date) -> Date? {
+        let c = Calendar.current, first = c.startOfDay(for: Date(ms: at))
+        guard day > first else { return time(0) }
+        let days = c.dateComponents([.day], from: first, to: day).day ?? 0
+        var k = max(0, days / max(1, every == 365 ? 365 : every % 30 == 0 ? every / 30 * 31 : every) - 1)
+        while k < 100_000, let t = time(k) { if c.startOfDay(for: t) >= day { return t }; k += 1 }
+        return nil
+    }
+    /// The time on this day, if it comes round that day.
+    func on(_ day: Date) -> Date? { next(day).flatMap { Calendar.current.isDate($0, inSameDayAs: day) ? $0 : nil } }
+    /// "Every week, Monday 7:00 pm"
+    var words: String {
+        let d = Date(ms: at), t = d.formatted(date: .omitted, time: .shortened)
+        switch every {
+        case 1: return "Every day at \(t)"
+        case 2: return "Every 2 days at \(t)"
+        case 7, 14: return "\(Every.name(every)), \(d.formatted(.dateTime.weekday(.wide))) \(t)"
+        case 365: return "Every year, \(d.formatted(.dateTime.day().month(.wide))) \(t)"
+        default: let o = NumberFormatter(); o.numberStyle = .ordinal; return "\(Every.name(every)), on the \(o.string(from: NSNumber(value: Calendar.current.component(.day, from: d))) ?? "") at \(t)"
+        }
     }
 }
 struct Photo { var pid: String, d: String, t = 0.0 }
@@ -166,10 +204,16 @@ struct Flock {
         guard !x.away, !x.isMe || d == .pray else { return nil }
         if d == .reach, x.next > 0 { return after(0, x.next) }
         if d == .visit, x.visitOn > 0 { return after(0, x.visitOn) }
+        if let r = x.plan(d), d.on(x) {        // a set day and time: the first one since you last did it
+            let c = Calendar.current, from = last(x, d).flatMap { c.date(byAdding: .day, value: 1, to: c.startOfDay(for: Date(ms: $0))) } ?? .distantPast
+            return r.next(from).map { c.startOfDay(for: $0) }
+        }
         let n = often(x, d)
         guard n > 0, d.on(x) else { return nil }
         return last(x, d).map { after(n, $0) } ?? after(d == .visit ? min(7, n) : 0, x.made)
     }
+    /// The time of day it is set for, on the day it is due: a planned visit, or a set day and time.
+    func clock(_ j: Job) -> Date? { j.duty == .visit && j.x.visitOn > 0 ? Date(ms: j.x.visitOn) : j.x.plan(j.duty)?.on(j.due) }
     /// Everything with a day, the longest wait first.
     var jobs: [Job] { here.flatMap { x in Duty.allCases.compactMap { d in due(x, d).map { Job(x: x, duty: d, due: $0) } } }.sorted { ($0.due, $0.x.name, $0.duty.at) < ($1.due, $1.x.name, $1.duty.at) } }
     /// Who to pray for now, the longest wait first.
@@ -290,6 +334,7 @@ extension AppModel {
     func often(_ id: String, _ d: Duty, _ n: Int?) {
         guard var x = flock.person(id) else { return }
         if let n { x[keyPath: d.key] = n; x.own.insert(d.rawValue) } else { x.own.remove(d.rawValue) }
+        if d == .pray { x.prayAt = 0; x.prayRep = 0 } else if d == .visit { x.visitAt = 0; x.visitRep = 0 }
         if !x.isMe, !d.on(x) { x.care.insert(d == .pray ? "pray" : "follow") }
         save(x)
     }

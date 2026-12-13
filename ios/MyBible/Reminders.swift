@@ -80,8 +80,8 @@ extension AppModel {
                 let at = time(d, Remind.morning.at)
                 if due.count <= 2 {
                     for j in due {
-                        let late = cal.dateComponents([.day], from: j.due, to: d).day ?? 0, planned = j.duty == .visit && j.x.visitOn > 0 && late == 0
-                        add("m-\(k)-\(j.id)", at, "\(j.duty.name) \(j.x.name)", late > 0 ? (late == 1 ? "1 day late" : "\(late) days late") : planned ? "Today at " + Date(ms: j.x.visitOn).formatted(date: .omitted, time: .shortened) : "Due today", badge: n, job: j)
+                        let late = cal.dateComponents([.day], from: j.due, to: d).day ?? 0, planned = late == 0 ? f.clock(j) : nil
+                        add("m-\(k)-\(j.id)", at, "\(j.duty.name) \(j.x.name)", late > 0 ? (late == 1 ? "1 day late" : "\(late) days late") : planned.map { "Today at " + $0.formatted(date: .omitted, time: .shortened) } ?? "Due today", badge: n, job: j)
                     }
                 } else {
                     let late = due.filter { $0.due < d }.count
@@ -89,8 +89,14 @@ extension AppModel {
                 }
             }
             if Remind.evening.on, !due.isEmpty { add("e-\(k)", time(d, Remind.evening.at), due.count == 1 ? "1 thing left today" : "\(due.count) things left today", names(due.map(what)).capitalizedFirst, badge: n, go: "dash") }
-            if Remind.pray.on, !pray.isEmpty { add("p-\(k)", time(d, Remind.pray.at), "Time to pray", "Pray for " + names(pray.map(\.x.first)), badge: n, go: "pray") }
+            // someone with a set time gets their own reminder at that time; the rest come together
+            let timed = pray.filter { $0.x.plan(.pray)?.on(d) != nil }, rest = pray.filter { $0.x.plan(.pray)?.on(d) == nil }
+            if Remind.pray.on, !rest.isEmpty { add("p-\(k)", time(d, Remind.pray.at), "Time to pray", "Pray for " + names(rest.map(\.x.first)), badge: n, go: "pray") }
+            if Remind.pray.on { for j in timed { if let at = j.x.plan(.pray)?.on(d) { add("pt-\(k)-\(j.x.id)", at, "Pray for \(j.x.name)", f.open(j.x.id).first?.text ?? "It’s time to pray for \(j.x.first)", badge: n, go: "person/" + j.x.id) } } }
         }
+        if Remind.visit.on { for j in work where j.duty == .visit && j.x.visitOn == 0 { if let r = j.x.plan(.visit) {      // a visit that repeats: each one in the next ten days
+            for i in 0..<10 { if let d = cal.date(byAdding: .day, value: i, to: today), d >= j.due, let at = r.on(d) { add("vr-\(j.x.id)-\(i)", at.addingTimeInterval(-3600), "Visit \(j.x.name) at \(at.formatted(date: .omitted, time: .shortened))", j.x.address.ifEmpty("In an hour"), go: "person/" + j.x.id) } }
+        } } }
         if Remind.visit.on { for x in f.here where x.visitOn > 0 { let at = Date(ms: x.visitOn); add("v-" + x.id, at.addingTimeInterval(-3600), "Visit \(x.name) at \(at.formatted(date: .omitted, time: .shortened))", x.address.ifEmpty("In an hour"), go: "person/" + x.id) } }
         if Remind.birthday.on {
             for (x, b) in f.here.compactMap({ x in Birthday.next(x.birthday).map { (x, $0) } }).sorted(by: { $0.1 < $1.1 }).prefix(8) { add("b-" + x.id, time(b, Remind.morning.at), "\(x.name)’s birthday", "Send \(x.first) a message today", go: "person/" + x.id) }

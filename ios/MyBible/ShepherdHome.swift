@@ -35,12 +35,20 @@ struct ShepherdView: View {
         let f = m.flock
         NavigationStack(path: $path) {
             VStack(spacing: 0) {
-                if !Mac.on { Picker("", selection: Binding(get: { m.shepPart }, set: { m.shepPart = $0 })) { Text("Dashboard").tag("dash"); Text("People").tag("people"); Text("Church").tag("church") }
+                if !Mac.on { Picker("", selection: Binding(get: { m.shepPart }, set: { p in withAnimation(.snappy) { m.shepPart = p } })) { Text("Dashboard").tag("dash"); Text("People").tag("people"); Text("Church").tag("church") }
                     .pickerStyle(.segmented).padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: 680) }
-                switch part {
-                case "people": people(f)
-                case "church": church(f)
-                default: dashboard(f)
+                if Mac.on {
+                    switch part {
+                    case "people": people(f)
+                    case "church": church(f)
+                    default: dashboard(f)
+                    }
+                } else {
+                    // swipe left and right between the three, as in the Library
+                    TabView(selection: Binding(get: { ["people", "church"].contains(m.shepPart) ? m.shepPart : "dash" }, set: { m.shepPart = $0 })) {
+                        dashboard(f).tag("dash"); people(f).tag("people"); church(f).tag("church")
+                    }
+                    .tabViewStyle(.page(indexDisplayMode: .never)).ignoresSafeArea(edges: .bottom)
                 }
             }
             .background(GlassBack())
@@ -173,8 +181,8 @@ struct ShepherdView: View {
         return ForEach(all) { row($0, f, lead: first.contains($0.id)) }
     }
     private func row(_ j: Job, _ f: Flock, lead: Bool) -> some View {
-        let x = j.x, on = ticking.contains(j.id), now = Calendar.current.startOfDay(for: Date()), planned = j.duty == .visit && x.visitOn > 0
-        let when = j.due < now ? j.lateText : j.due == now ? (planned ? Date(ms: x.visitOn).formatted(date: .omitted, time: .shortened) : f.last(x, j.duty).map { "last " + Date(ms: $0).ago } ?? "first time") : planned ? Date(ms: x.visitOn).when : j.due.day
+        let x = j.x, on = ticking.contains(j.id), now = Calendar.current.startOfDay(for: Date()), at = f.clock(j)
+        let when = j.due < now ? j.lateText : j.due == now ? (at.map { $0.formatted(date: .omitted, time: .shortened) } ?? f.last(x, j.duty).map { "last " + Date(ms: $0).ago } ?? "first time") : at?.when ?? j.due.day
         return line(x, "\(j.duty.name) · \(when)", j.duty.icon, j.due < now ? p.red : p.muted, tint: j.duty.color(p), lead: lead) {
             Menu { actions(j) } label: { Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold)).foregroundStyle(p.faint).frame(width: 34, height: 44).contentShape(Rectangle()) }.accessibilityLabel("More for \(x.name)")
             Button { tick(j) } label: { Tick(on: on, color: j.duty.color(p)) }.buttonStyle(.plain).accessibilityLabel("\(j.duty.done) \(x.name)")

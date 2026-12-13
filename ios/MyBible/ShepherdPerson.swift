@@ -201,9 +201,10 @@ struct PersonView: View {
     /// Follow up, visit or pray: a ring that fills until it's due, a tick, and how often.
     private func track(_ f: Flock, _ x: Person, _ d: Duty) -> some View {
         let last = f.last(x, d), due = f.due(x, d), now = Calendar.current.startOfDay(for: Date()), n = f.often(x, d), done = f.today(x, d)
-        let set = d == .reach ? x.next > 0 : d == .visit && x.visitOn > 0, late = due.map { $0 < now } ?? false, c = late ? p.red : d.color(p)
+        let plan = x.plan(d), at = due.flatMap { f.clock(Job(x: x, duty: d, due: $0)) }
+        let set = d == .reach ? x.next > 0 : d == .visit && x.visitOn > 0 || plan != nil, late = due.map { $0 < now } ?? false, c = late ? p.red : d.color(p)
         let from = last.map { Date(ms: $0) } ?? Date(ms: x.made), full = due.map { $0 <= now ? 1 : min(1, max(0.03, Date().timeIntervalSince(from) / max(1, $0.timeIntervalSince(from)))) } ?? 0
-        let next = due.map { late ? Job(x: x, duty: d, due: $0).lateText : $0 == now ? "Due today" : $0.formatted(.dateTime.day().month(.abbreviated)) } ?? "No day set"
+        let next = due.map { late ? Job(x: x, duty: d, due: $0).lateText : $0 == now ? (at.map { "Today " + $0.formatted(date: .omitted, time: .shortened) } ?? "Due today") : at.map { $0.formatted(.dateTime.weekday(.abbreviated).day().hour().minute()) } ?? $0.formatted(.dateTime.day().month(.abbreviated)) } ?? "No day set"
         let locked = d == .reach && done.map { LogKind.of($0.kind).visit } ?? false      // a visit counts as following up too: take it back on the visit
         return VStack(spacing: 10) {
             Ring(full: full, color: c, width: 6).frame(width: 66, height: 66).overlay { Image(systemName: d.icon).font(.system(size: 21)).foregroundStyle(c) }
@@ -217,11 +218,13 @@ struct PersonView: View {
                     .foregroundStyle(done != nil ? .white : c).frame(maxWidth: x.isMe ? 160 : .infinity).frame(height: 38).background(Capsule().fill(done != nil ? c : c.opacity(0.13))).contentShape(Capsule())
             }.buttonStyle(Press()).disabled(locked).accessibilityLabel(done != nil ? "\(d.done) today" : "Mark as \(d.done.lowercased()) today")
             Menu {
-                if !x.isMe { Button { withAnimation { m.often(id, d, nil) } } label: { let t = "Same as everyone (\(Every.name(f.me.defs[d.at]).lowercased()))"; if !x.own.contains(d.rawValue) && d.on(x) { Label(t, systemImage: "checkmark") } else { Text(t) } } }
-                ForEach(d.choices, id: \.self) { c in Button { withAnimation { m.often(id, d, c) } } label: { if (x.isMe || x.own.contains(d.rawValue)) && n == c && d.on(x) { Label(Every.name(c), systemImage: "checkmark") } else { Text(Every.name(c)) } } }
-                if d != .pray { Divider(); Button { planning = Plan(x: x, duty: d) } label: { Label(set ? "Change the day" : "Pick a day", systemImage: "calendar.badge.plus") } }
+                if !x.isMe { Button { withAnimation { m.often(id, d, nil) } } label: { let t = "Same as everyone (\(Every.name(f.me.defs[d.at]).lowercased()))"; if !x.own.contains(d.rawValue) && d.on(x) && plan == nil { Label(t, systemImage: "checkmark") } else { Text(t) } } }
+                ForEach(d.choices, id: \.self) { c in Button { withAnimation { m.often(id, d, c) } } label: { if (x.isMe || x.own.contains(d.rawValue)) && n == c && d.on(x) && plan == nil { Label(Every.name(c), systemImage: "checkmark") } else { Text(Every.name(c)) } } }
+                Divider()
+                if let plan { Text(plan.words) }
+                Button { planning = Plan(x: x, duty: d) } label: { Label(d == .reach ? (set ? "Change the day" : "Pick a day") : set ? "Change the day and time" : "Set a day and time", systemImage: "calendar.badge.clock") }
             } label: {
-                HStack(spacing: 3) { Text(d.on(x) ? Every.name(n) : "How often").font(.system(size: 12.5, weight: .medium)).lineLimit(1).minimumScaleFactor(0.75); Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)) }.foregroundStyle(p.muted).frame(maxWidth: .infinity).frame(height: 30).contentShape(Rectangle())
+                HStack(spacing: 3) { Text(plan.map { Every.name($0.every) } ?? (d.on(x) ? Every.name(n) : "How often")).font(.system(size: 12.5, weight: .medium)).lineLimit(1).minimumScaleFactor(0.75); Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)) }.foregroundStyle(p.muted).frame(maxWidth: .infinity).frame(height: 30).contentShape(Rectangle())
             }.accessibilityLabel("How often to \(d.name.lowercased()): \(d.on(x) ? Every.name(n) : "not set")")
         }.padding(.top, 16).padding(.bottom, 6).padding(.horizontal, 9).frame(maxWidth: .infinity).pane(p, RoundedRectangle(cornerRadius: 26, style: .continuous))
     }

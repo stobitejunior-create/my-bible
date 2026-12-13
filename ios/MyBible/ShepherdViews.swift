@@ -105,24 +105,50 @@ struct PlanDay: View {
     @Environment(\.dismiss) private var dismiss
     let x: Person, duty: Duty
     @State private var day = Date()
+    @State private var rep = 0
     var body: some View {
-        let set = duty == .visit ? x.visitOn : x.next
+        let plan = x.plan(duty), set = plan.map { _ in 1.0 } ?? (duty == .visit ? x.visitOn : duty == .reach ? x.next : 0)
         NavigationStack {
             Form {
-                Section { DatePicker("When", selection: $day, in: Calendar.current.startOfDay(for: Date())..., displayedComponents: duty == .visit ? [.date, .hourAndMinute] : .date) } footer: { Text("This day comes first. Once you tick it off, it goes back to how often you’ve set.") }.listRowBackground(p.pane)
+                if duty != .reach {
+                    Section {
+                        DatePicker(rep == 0 ? "When" : "Starting", selection: $day, in: Calendar.current.startOfDay(for: Date())..., displayedComponents: [.date, .hourAndMinute])
+                        Picker("Repeat", selection: $rep) {
+                            if duty == .visit { Text("Just once").tag(0) }
+                            ForEach(Repeat.choices, id: \.self) { Text(Every.name($0)).tag($0) }
+                        }
+                    } footer: { Text(rep == 0 ? "This day comes first. Once you tick it off, it goes back to how often you set." : Repeat(at: day.ms, every: rep).words + ". You get a reminder " + (duty == .visit ? "an hour before" : "at that time") + ", and ticking it off moves it on to the next one.") }.listRowBackground(p.pane)
+                } else {
+                Section { DatePicker("When", selection: $day, in: Calendar.current.startOfDay(for: Date())..., displayedComponents: .date) } footer: { Text("This day comes first. Once you tick it off, it goes back to how often you’ve set.") }.listRowBackground(p.pane)
+                }
                 if set > 0 { Section { Button("Take this day off", role: .destructive) { keep(0) } }.listRowBackground(p.pane) }
             }
             .scrollContentBackground(.hidden).background(GlassBack())
             .navigationTitle("\(duty.name) \(x.first)").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }; ToolbarItem(placement: .confirmationAction) { Button("Save") { keep(day.ms) } } }
-            .onAppear { day = set > Date().ms ? Date(ms: set) : Calendar.current.date(bySettingHour: 18, minute: 0, second: 0, of: Date().addingTimeInterval(86400)) ?? Date() }
+            .onAppear {
+                let c = Calendar.current, soon = c.date(bySettingHour: duty == .pray ? 7 : 18, minute: 0, second: 0, of: Date().addingTimeInterval(86400)) ?? Date()
+                if let plan { rep = plan.every; day = plan.next(c.startOfDay(for: Date())) ?? soon } else { rep = duty == .pray ? 7 : 0; day = duty == .reach ? (x.next > Date().ms ? Date(ms: x.next) : soon) : duty == .visit && x.visitOn > Date().ms ? Date(ms: x.visitOn) : soon }
+            }
         }.tint(p.accent)
     }
-    private func keep(_ d: Double) { if var y = m.flock.person(x.id) { if duty == .visit { y.visitOn = d } else { y.next = d }; m.save(y) }; dismiss() }
+    private func keep(_ d: Double) {
+        if var y = m.flock.person(x.id) {
+            let r = d > 0 ? rep : 0
+            switch duty {
+            case .reach: y.next = d
+            case .visit: y.visitOn = r == 0 ? d : 0; y.visitAt = r == 0 ? 0 : d; y.visitRep = r
+            case .pray: y.prayAt = r == 0 ? 0 : d; y.prayRep = r
+            }
+            if d > 0, !y.isMe, !duty.on(y) { y.care.insert(duty == .pray ? "pray" : "follow") }
+            m.save(y)
+        }
+        dismiss()
+    }
 }
 
 enum Every {
-    static func name(_ n: Int) -> String { switch n { case 0: "When I choose"; case 1: "Every day"; case 2: "Every 2 days"; case 7: "Every week"; case 14: "Every 2 weeks"; case 30: "Every month"; case 60: "Every 2 months"; case 90: "Every 3 months"; case 180: "Every 6 months"; default: "Every \(n) days" } }
+    static func name(_ n: Int) -> String { switch n { case 0: "When I choose"; case 1: "Every day"; case 2: "Every 2 days"; case 7: "Every week"; case 14: "Every 2 weeks"; case 30: "Every month"; case 60: "Every 2 months"; case 90: "Every 3 months"; case 180: "Every 6 months"; case 365: "Every year"; default: "Every \(n) days" } }
 }
 
 struct PersonForm: View {

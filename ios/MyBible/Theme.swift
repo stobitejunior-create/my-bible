@@ -1,4 +1,4 @@
-// Themes (the same set as the Mac app: Light, Dark in soft Discord colours, Sepia, Black, or following the phone),
+// Themes (the same set as the Mac app: Light, Dark in soft neutral greys, Sepia, Black, or following the phone),
 // reading fonts, and the highlight colours.
 
 import SwiftUI
@@ -8,8 +8,8 @@ struct Palette {
     var dark: Bool
 
     static func hex(_ h: UInt32, _ a: Double = 1) -> Color { Color(.sRGB, red: Double(h >> 16 & 255) / 255, green: Double(h >> 8 & 255) / 255, blue: Double(h & 255) / 255, opacity: a) }
-    static let light = Palette(bg: hex(0xffffff), card: hex(0xffffff), side: hex(0xf5f5f7), ink: hex(0x1d1d1f), muted: hex(0x6e6e73), faint: hex(0xa1a1a6), line: hex(0x000000, 0.09), accent: hex(0x0071e3), red: hex(0xb3141c), sel: hex(0x0071e3, 0.09), dark: false)
-    static let dark = Palette(bg: hex(0x313338), card: hex(0x2b2d31), side: hex(0x2b2d31), ink: hex(0xdbdee1), muted: hex(0x949ba4), faint: hex(0x80848e), line: hex(0xffffff, 0.06), accent: hex(0x7983f5), red: hex(0xf0888b), sel: hex(0x7983f5, 0.12), dark: true)
+    static let light = Palette(bg: hex(0xffffff), card: hex(0xffffff), side: hex(0xf4f4f4), ink: hex(0x1c1c1c), muted: hex(0x6c6c6c), faint: hex(0xa3a3a3), line: hex(0x000000, 0.09), accent: hex(0x0071e3), red: hex(0xb3141c), sel: hex(0x0071e3, 0.09), dark: false)
+    static let dark = Palette(bg: hex(0x1f1f1f), card: hex(0x2a2a2a), side: hex(0x191919), ink: hex(0xe4e4e4), muted: hex(0x9d9d9d), faint: hex(0x757575), line: hex(0xffffff, 0.06), accent: hex(0x7983f5), red: hex(0xf0888b), sel: hex(0x7983f5, 0.12), dark: true)
     static let sepia = Palette(bg: hex(0xf4ecd8), card: hex(0xfaf4e4), side: hex(0xefe4c8), ink: hex(0x3b3024), muted: hex(0x7a6a55), faint: hex(0x8a7a64), line: hex(0x3b3024, 0.13), accent: hex(0x9c5a1e), red: hex(0xa3271c), sel: hex(0x9c5a1e, 0.1), dark: false)
     static let black = Palette(bg: hex(0x000000), card: hex(0x141416), side: hex(0x0c0c0d), ink: hex(0xe5e5e7), muted: hex(0x98989d), faint: hex(0x6c6c70), line: hex(0xffffff, 0.1), accent: hex(0x0a84ff), red: hex(0xff6b6b), sel: hex(0x0a84ff, 0.14), dark: true)
 

@@ -117,13 +117,7 @@ struct Row: View {
 struct Back: View {
     @Environment(\.colorScheme) private var scheme
     var body: some View {
-        let k = scheme == .dark ? 0.3 : 0.2
-        ZStack {
-            scheme == .dark ? Color(white: 0.1) : Color(red: 0.965, green: 0.965, blue: 0.98)
-            RadialGradient(colors: [Shared.color("reach", dark: false).opacity(k), .clear], center: .topLeading, startRadius: 0, endRadius: 260)
-            RadialGradient(colors: [Shared.color("pray", dark: false).opacity(k), .clear], center: .trailing, startRadius: 0, endRadius: 240)
-            RadialGradient(colors: [Shared.color("visit", dark: false).opacity(k * 0.8), .clear], center: .bottomLeading, startRadius: 0, endRadius: 220)
-        }
+        scheme == .dark ? Color(white: 0.11) : .white
     }
 }
 

@@ -226,6 +226,11 @@ struct Flock {
     static let cal: Calendar = { var c = Calendar(identifier: .gregorian); c.timeZone = .current; c.firstWeekday = 2; c.minimumDaysInFirstWeek = 1; return c }()
     static func week(_ d: Date) -> Date { cal.dateInterval(of: .weekOfYear, for: d)?.start ?? cal.startOfDay(for: d) }
     static func weeks(_ n: Int) -> [Date] { let w = week(Date()); return (0..<n).reversed().compactMap { cal.date(byAdding: .day, value: -7 * $0, to: w) } }
+    /// The last `n` weeks for church. This week joins in when its Sunday comes, or sooner if someone is marked for a service in it.
+    func churchWeeks(_ n: Int, now: Date = Date()) -> [Date] {
+        let this = Self.week(now), ready = Self.cal.component(.weekday, from: now) == 1 || logs.values.contains { $0.prefix { $0.at >= this.ms }.contains { Attend(rawValue: $0.kind) != nil } }
+        return (0..<n).reversed().compactMap { Self.cal.date(byAdding: .day, value: -7 * ($0 + (ready ? 0 : 1)), to: this) }
+    }
     struct Church { var weeks: [(week: Date, mark: Attend?)] = []      // the last 24 weeks, oldest first
         var came = 0, absent = 0, excused = 0, missed = 0             // missed = absent weeks since they last came
         var last: Date? = nil
@@ -245,7 +250,7 @@ struct Flock {
             if had == nil || k == .came || (k == .excused && had == .absent) { by[w] = k }
             if k == .came { c.last = max(c.last ?? d, d) }
         } }
-        for w in Self.weeks(24) { let k = by[w]; c.weeks.append((w, k)); if k == .came { c.came += 1 } else if k == .absent { c.absent += 1 } else if k == .excused { c.excused += 1 } }
+        for w in churchWeeks(24) { let k = by[w]; c.weeks.append((w, k)); if k == .came { c.came += 1 } else if k == .absent { c.absent += 1 } else if k == .excused { c.excused += 1 } }
         for (_, k) in by.sorted(by: { $0.key > $1.key }) { if k == .came { break }; if k == .absent { c.missed += 1 } }
         return c
     }

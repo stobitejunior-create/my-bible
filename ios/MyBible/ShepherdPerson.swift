@@ -226,7 +226,7 @@ struct PersonView: View {
             } label: {
                 HStack(spacing: 3) { Text(plan.map { Every.name($0.every) } ?? (d.on(x) ? Every.name(n) : "How often")).font(.system(size: 12.5, weight: .medium)).lineLimit(1).minimumScaleFactor(0.75); Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)) }.foregroundStyle(p.muted).frame(maxWidth: .infinity).frame(height: 30).contentShape(Rectangle())
             }.accessibilityLabel("How often to \(d.name.lowercased()): \(d.on(x) ? Every.name(n) : "not set")")
-        }.padding(.top, 16).padding(.bottom, 6).padding(.horizontal, 9).frame(maxWidth: .infinity).pane(p, RoundedRectangle(cornerRadius: 26, style: .continuous))
+        }.padding(.top, 16).padding(.bottom, 6).padding(.horizontal, 9).frame(maxWidth: .infinity).pane(p, RoundedRectangle(cornerRadius: 26, style: .continuous), glow: [d.color(p)])
     }
 
     // MARK: prayer requests

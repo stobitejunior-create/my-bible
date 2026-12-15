@@ -87,7 +87,7 @@ struct ShepherdView: View {
     private func group(_ t: String, _ n: Int? = nil, late: Bool = false, @ViewBuilder _ c: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             heading(t, n, late: late)
-            VStack(spacing: 0) { c() }.frame(maxWidth: .infinity, alignment: .leading).pane(p, RoundedRectangle(cornerRadius: 20, style: .continuous))
+            VStack(spacing: 0) { c() }.frame(maxWidth: .infinity, alignment: .leading).pane(p, RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
     }
     private func heading(_ t: String, _ n: Int? = nil, late: Bool = false) -> some View {
@@ -156,7 +156,7 @@ struct ShepherdView: View {
                         let k = due.filter { $0.duty == d }.count
                         Button { go(d) } label: {
                             HStack(spacing: 6) { Text("\(k)").font(.system(size: 15, weight: .bold)).monospacedDigit().contentTransition(.numericText()); Text(d.name).font(.system(size: 15, weight: .medium)).lineLimit(1).minimumScaleFactor(0.8) }
-                                .foregroundStyle(k > 0 ? p.ink : p.faint).padding(.horizontal, 14).frame(height: 40).frame(maxWidth: Mac.on ? nil : .infinity).pane(p, Capsule()).contentShape(Capsule())
+                                .foregroundStyle(k > 0 ? p.ink : p.faint).padding(.horizontal, 14).frame(height: 40).frame(maxWidth: Mac.on ? nil : .infinity).pane(p, Capsule(), glow: k > 0 ? [d.color(p)] : []).contentShape(Capsule())
                         }.buttonStyle(Press()).disabled(k == 0)
                     }
                 }
@@ -183,7 +183,7 @@ struct ShepherdView: View {
                 VStack(spacing: 0) {
                     divided(shown) { row($0, f) }
                     if fold { Rectangle().fill(p.line).frame(height: 0.7).padding(.leading, 16); Button { withAnimation(.snappy) { allPrayer = true } } label: { Text("Show all \(l.count)").font(.system(size: 15, weight: .medium)).foregroundStyle(p.accent).frame(maxWidth: .infinity).frame(height: 46).contentShape(Rectangle()) }.buttonStyle(.plain) }
-                }.frame(maxWidth: .infinity, alignment: .leading).pane(p, RoundedRectangle(cornerRadius: 20, style: .continuous))
+                }.frame(maxWidth: .infinity, alignment: .leading).pane(p, RoundedRectangle(cornerRadius: 22, style: .continuous), glow: [d.color(p)])
             }.id(d.rawValue)
         }
     }
@@ -264,7 +264,7 @@ struct ShepherdView: View {
                             }.padding(.leading, 6)
                         }
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading).pane(p, RoundedRectangle(cornerRadius: 20, style: .continuous))
+                }.frame(maxWidth: .infinity, alignment: .leading).pane(p, RoundedRectangle(cornerRadius: 22, style: .continuous))
             }
         }
     }
@@ -298,7 +298,7 @@ struct ShepherdView: View {
             VStack(alignment: .leading, spacing: 2) { Text("Get reminded").font(.system(size: 16.5, weight: .semibold)).foregroundStyle(p.ink); Text("Each morning, see who’s due").font(.system(size: 13.5)).foregroundStyle(p.muted) }
             Spacer(minLength: 0)
             Button { Task { @MainActor in if await Remind.allow() { for r in [Remind.morning, .evening, .pray, .visit, .birthday, .badge] { r.on = true }; m.remind(); withAnimation { quiet = false } }; notify = true } } label: { Text("Turn on").font(.system(size: 14.5, weight: .semibold)).foregroundStyle(.white).padding(.horizontal, 18).frame(height: 40).background(Capsule().fill(p.accent)) }.buttonStyle(Press())
-        }.padding(16).pane(p, RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }.padding(16).pane(p, RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
     @ViewBuilder private var welcome: some View {
         if !m.cloudOn { ConnectCard() }
@@ -306,7 +306,7 @@ struct ShepherdView: View {
             Text("Add the people you care for").font(.system(size: 18, weight: .semibold)).foregroundStyle(p.ink)
             Text("Choose how often to follow up, visit and pray. Each one shows here when it’s due. Tick it, and it comes round again.").font(.system(size: 14.5)).foregroundStyle(p.muted)
             HStack { Button { adding = Person() } label: { Label("Add someone", systemImage: "person.badge.plus") }.buttonStyle(PillStyle(p: p, primary: true)); Button("Set how often") { rhythm = true }.buttonStyle(PillStyle(p: p)) }
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(18).pane(p, RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(18).pane(p, RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
     // MARK: people
@@ -325,7 +325,7 @@ struct ShepherdView: View {
                         ForEach(Care.all, id: \.id) { c in Chip(name: c.name, on: filter == c.id) { filter = c.id } }
                         if f.people.contains(where: \.away) { Chip(name: "Put away", on: filter == "away") { filter = "away" } }
                     }.padding(1)
-                }
+                }.scrollClipDisabled()
             }
             if f.people.isEmpty { welcome } else if l.isEmpty { Text("Nobody here.").font(.system(size: 14.5)).foregroundStyle(p.muted).padding(.leading, 6) }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
@@ -355,13 +355,13 @@ struct ShepherdView: View {
                                 }.buttonStyle(Press()).accessibilityElement(children: .combine).accessibilityAddTraits(on ? .isSelected : [])
                             }
                         }.padding(.horizontal, 16).padding(.vertical, 1)
-                    }.padding(.horizontal, -16)
+                    }.scrollClipDisabled().padding(.horizontal, -16)
                     DatePicker("Another day", selection: $day, in: ...Date(), displayedComponents: .date).font(.system(size: 15)).foregroundStyle(p.ink).padding(.leading, 18).padding(.trailing, 9).frame(height: 50).pane(p, Capsule())
                 }
                 VStack(spacing: 12) {
                     HStack(spacing: 8) { Fact(n: "\(count(.came))", t: "Came", color: Attend.came.color(p)); Fact(n: "\(count(.absent))", t: "Absent", color: Attend.absent.color(p)); Fact(n: "\(count(.excused))", t: "Good reason"); Fact(n: "\(left.count)", t: "Not marked", color: p.muted) }
                     if !left.isEmpty && left.count < all.count { Button { withAnimation(.snappy) { for x in left { m.mark(x.id, day, .absent) } } } label: { Text(left.count == 1 ? "Mark the last one absent" : "Mark the other \(left.count) absent").font(.system(size: 15, weight: .semibold)).foregroundStyle(Attend.absent.color(p)).frame(maxWidth: .infinity).frame(height: 44).background(Capsule().fill(Attend.absent.color(p).opacity(0.12))) }.buttonStyle(Press()) }
-                }.padding(14).pane(p, RoundedRectangle(cornerRadius: 20, style: .continuous))
+                }.padding(14).pane(p, RoundedRectangle(cornerRadius: 22, style: .continuous))
                 VStack(spacing: 10) {
                     ForEach(all) { x in
                         let c = stats[x.id] ?? Flock.Church(), k = now[x.id] ?? nil
@@ -377,7 +377,7 @@ struct ShepherdView: View {
                                 MarkButtons(x: x, day: day, now: k)
                             }
                             HStack(spacing: 5) { ForEach(c.weeks.suffix(16), id: \.week) { Week(mark: $0.mark, r: 5, icon: false) } }.accessibilityElement().accessibilityLabel("Came \(c.came), absent \(c.absent), good reason \(c.excused)")
-                        }.padding(14).pane(p, RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        }.padding(14).pane(p, RoundedRectangle(cornerRadius: 22, style: .continuous), glow: [Avatar.color(x, p)])
                     }
                     HStack(spacing: 14) { ForEach(Attend.allCases, id: \.self) { k in HStack(spacing: 5) { Week(mark: k, r: 3, icon: false).frame(width: 12, height: 12); Text(k.name) } }; Spacer(); Text("Last 16 weeks") }.font(.system(size: 12.5)).foregroundStyle(p.muted).padding(.horizontal, 8).padding(.top, 2)
                 }
@@ -399,26 +399,34 @@ struct Tick: View {
     }
 }
 
-/// A person in the People grid: their photo, melting into a blur behind the name.
+/// A person in the People grid: their photo melting into a blur behind the name, or a pane of glass with their letters.
 struct PersonTile: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
     let x: Person, line: String, due: Bool
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        Color.clear.aspectRatio(0.84, contentMode: .fit)
-            .overlay {
-                if let i = m.photo(x.id) { ZStack { fill(i); fill(i).blur(radius: 16, opaque: true).mask { LinearGradient(stops: [.init(color: .clear, location: 0.5), .init(color: .black, location: 0.78)], startPoint: .top, endPoint: .bottom) } } }
-                else { let c = Avatar.color(x, p); LinearGradient(colors: [c.opacity(0.7), c], startPoint: .top, endPoint: .bottom).background(.white).overlay { Text(x.initials).font(.system(size: 50, weight: .semibold)).foregroundStyle(.white.opacity(0.9)).offset(y: -22) } }
+        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous), c = Avatar.color(x, p)
+        Group {
+            if let i = m.photo(x.id) {
+                Color.clear.aspectRatio(0.84, contentMode: .fit)
+                    .overlay { ZStack { fill(i); fill(i).blur(radius: 16, opaque: true).mask { LinearGradient(stops: [.init(color: .clear, location: 0.5), .init(color: .black, location: 0.78)], startPoint: .top, endPoint: .bottom) } } }
+                    .overlay { LinearGradient(stops: [.init(color: .clear, location: 0.45), .init(color: .black.opacity(0.55), location: 1)], startPoint: .top, endPoint: .bottom) }
+                    .overlay(alignment: .bottomLeading) { words(.white, .white.opacity(0.9), Palette.hex(0xff8a7a)) }
+                    .clipShape(shape).overlay { shape.strokeBorder(p.edge, lineWidth: 0.8) }
+                    .background { shape.fill(p.pane).shadow(color: .black.opacity(p.dark ? 0.22 : 0.055), radius: 12, y: 6) }
+            } else {
+                Color.clear.aspectRatio(0.84, contentMode: .fit)
+                    .overlay { Text(x.initials).font(.system(size: 46, weight: .semibold)).foregroundStyle(c).offset(y: -20) }
+                    .overlay(alignment: .bottomLeading) { words(p.ink, p.muted, p.red) }
+                    .pane(p, shape, glow: [c])
             }
-            .overlay { LinearGradient(stops: [.init(color: .clear, location: 0.45), .init(color: .black.opacity(0.55), location: 1)], startPoint: .top, endPoint: .bottom) }
-            .overlay(alignment: .bottomLeading) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(x.name).font(.system(size: 16.5, weight: .semibold)).lineLimit(1)
-                    HStack(spacing: 5) { if due { Circle().fill(Palette.hex(0xff8a7a)).frame(width: 7, height: 7) }; Text(line.ifEmpty(" ")).font(.system(size: 12.5)).opacity(0.9).lineLimit(1).minimumScaleFactor(0.85) }
-                }.foregroundStyle(.white).padding(14)
-            }
-            .clipShape(shape).overlay { shape.strokeBorder(.white.opacity(0.22), lineWidth: 1) }.contentShape(shape).accessibilityElement(children: .combine)
+        }.contentShape(shape).accessibilityElement(children: .combine)
+    }
+    private func words(_ a: Color, _ b: Color, _ dot: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(x.name).font(.system(size: 16.5, weight: .semibold)).foregroundStyle(a).lineLimit(1)
+            HStack(spacing: 5) { if due { Circle().fill(dot).frame(width: 7, height: 7) }; Text(line.ifEmpty(" ")).font(.system(size: 12.5)).foregroundStyle(b).lineLimit(1).minimumScaleFactor(0.75) }
+        }.padding(14)
     }
     private func fill(_ i: UIImage) -> some View { GeometryReader { g in Image(uiImage: i).resizable().scaledToFill().frame(width: g.size.width, height: g.size.height, alignment: .top).clipped() } }
 }

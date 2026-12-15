@@ -284,7 +284,7 @@ struct LibraryView: View {
                     }
                 }
             }
-            .background(p.bg.ignoresSafeArea())
+            .background(GlassBack())
             .searchable(text: $q, placement: Mac.on ? .automatic : .navigationBarDrawer(displayMode: .automatic), prompt: "Title, author, words or a verse")
             .navigationTitle("Library").navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -432,7 +432,7 @@ struct AuthorPage<G: View>: View {
     @Environment(\.palette) private var p
     let name: String; @ViewBuilder let grid: ([Book]) -> G
     var body: some View {
-        ScrollView { grid(Shelf.shared.byAuthor.first { $0.name == name }?.books ?? []) }.background(p.bg.ignoresSafeArea()).navigationTitle(name.isEmpty ? "Other books" : name).navigationBarTitleDisplayMode(.inline)
+        ScrollView { grid(Shelf.shared.byAuthor.first { $0.name == name }?.books ?? []) }.background(GlassBack()).navigationTitle(name.isEmpty ? "Other books" : name).navigationBarTitleDisplayMode(.inline)
     }
 }
 

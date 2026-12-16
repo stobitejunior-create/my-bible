@@ -47,6 +47,31 @@ struct MarkButtons: View {
             .overlay { if on && k == .excused { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(p.ink.opacity(0.28), lineWidth: 1) } }.contentShape(Rectangle())
     }
 }
+/// Done or passed, for one visit or prayer on one day. Tap the one that's on to take it off.
+struct PassButtons: View {
+    @Environment(AppModel.self) private var m
+    @Environment(\.palette) private var p
+    let x: Person, duty: Duty, day: Date, now: Bool?; var wide = false
+    var body: some View {
+        HStack(spacing: 6) { button(true, "checkmark", duty.past, Attend.came); button(false, "xmark", "Passed", .absent) }
+    }
+    private func button(_ v: Bool, _ icon: String, _ say: String, _ k: Attend) -> some View {
+        let on = now == v, c = k.color(p)
+        return Button { withAnimation(.snappy) { m.log(x.id, duty, day, on ? nil : v) } } label: {
+            Image(systemName: icon).font(.system(size: 14, weight: .bold)).foregroundStyle(on ? k.on : c).frame(maxWidth: wide ? .infinity : nil).frame(width: wide ? nil : 42, height: wide ? 38 : 42)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(on ? c : c.opacity(0.13))).contentShape(Rectangle())
+        }.buttonStyle(Press()).accessibilityLabel("\(x.name): \(say)").accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+/// The last so many times, the newest on the right: green done, red passed.
+struct Times: View {
+    let l: [Bool], n: Int; var r: CGFloat = 5
+    var body: some View {
+        let t = l.suffix(n), all = Array(repeating: Bool?.none, count: n - t.count) + t.map { Optional($0) }
+        HStack(spacing: n > 8 ? 5 : 3) { ForEach(Array(all.enumerated()), id: \.offset) { Week(mark: $0.element.map { $0 ? .came : .absent }, r: r, icon: false) } }
+            .accessibilityElement().accessibilityLabel("Last \(t.count) times: done \(t.filter { $0 }.count), passed \(t.filter { !$0 }.count)")
+    }
+}
 /// A number with its name under it.
 struct Fact: View {
     @Environment(\.palette) private var p
@@ -203,7 +228,7 @@ struct PersonView: View {
         let last = f.last(x, d), due = f.due(x, d), now = Calendar.current.startOfDay(for: Date()), n = f.often(x, d), done = f.today(x, d)
         let plan = x.plan(d), at = due.flatMap { f.clock(Job(x: x, duty: d, due: $0)) }
         let set = d == .reach ? x.next > 0 : d == .visit && x.visitOn > 0 || plan != nil, late = due.map { $0 < now } ?? false, c = late ? p.red : d.color(p)
-        let from = last.map { Date(ms: $0) } ?? Date(ms: x.made), full = due.map { $0 <= now ? 1 : min(1, max(0.03, Date().timeIntervalSince(from) / max(1, $0.timeIntervalSince(from)))) } ?? 0
+        let from = f.settled(x, d).map { Date(ms: $0) } ?? Date(ms: x.made), full = due.map { $0 <= now ? 1 : min(1, max(0.03, Date().timeIntervalSince(from) / max(1, $0.timeIntervalSince(from)))) } ?? 0
         let next = due.map { late ? Job(x: x, duty: d, due: $0).lateText : $0 == now ? (at.map { "Today " + $0.formatted(date: .omitted, time: .shortened) } ?? "Due today") : at.map { $0.formatted(.dateTime.weekday(.abbreviated).day().hour().minute()) } ?? $0.formatted(.dateTime.day().month(.abbreviated)) } ?? "No day set"
         let locked = d == .reach && done.map { LogKind.of($0.kind).visit } ?? false      // a visit counts as following up too: take it back on the visit
         return VStack(spacing: 10) {
@@ -213,10 +238,13 @@ struct PersonView: View {
                 Text(next).font(.system(size: 13, weight: .medium)).foregroundStyle(late ? p.red : p.muted)
                 Text(last.map { "Last \(Date(ms: $0).ago)" } ?? "Not yet").font(.system(size: 11.5)).foregroundStyle(p.muted)
             }.lineLimit(1).minimumScaleFactor(0.75)
+            Times(l: f.times(x, d), n: 6, r: 3).frame(maxWidth: 110)
+            if d.canPass { PassButtons(x: x, duty: d, day: Date(), now: f.state(x, d, Date()), wide: true).frame(maxWidth: 160) } else {
             Button { withAnimation(.snappy) { if let done { m.untick(done) } else { m.tick(id, d) } } } label: {
                 HStack(spacing: 5) { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)); Text(done != nil ? "Done" : "Tick off").font(.system(size: 13.5, weight: .semibold)).lineLimit(1) }
                     .foregroundStyle(done != nil ? .white : c).frame(maxWidth: x.isMe ? 160 : .infinity).frame(height: 38).background(Capsule().fill(done != nil ? c : c.opacity(0.13))).contentShape(Capsule())
             }.buttonStyle(Press()).disabled(locked).accessibilityLabel(done != nil ? "\(d.done) today" : "Mark as \(d.done.lowercased()) today")
+            }
             Menu {
                 if !x.isMe { Button { withAnimation { m.often(id, d, nil) } } label: { let t = "Same as everyone (\(Every.name(f.me.defs[d.at]).lowercased()))"; if !x.own.contains(d.rawValue) && d.on(x) && plan == nil { Label(t, systemImage: "checkmark") } else { Text(t) } } }
                 ForEach(d.choices, id: \.self) { c in Button { withAnimation { m.often(id, d, c) } } label: { if (x.isMe || x.own.contains(d.rawValue)) && n == c && d.on(x) && plan == nil { Label(Every.name(c), systemImage: "checkmark") } else { Text(Every.name(c)) } } }
@@ -276,7 +304,7 @@ struct PersonView: View {
                 HStack(spacing: 8) { Fact(n: "\(c.came)", t: "Came"); Fact(n: c.rate.map { "\($0)%" } ?? "–", t: "Attendance"); Fact(n: "\(c.missed)", t: "Missed in a row", color: c.missed >= 2 ? Attend.absent.color(p) : nil) }
                 VStack(alignment: .leading, spacing: 8) {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 12), spacing: 5) { ForEach(c.weeks, id: \.week) { w in Week(mark: w.mark) } }
-                    HStack { Text("24 weeks ago"); Spacer(); Text("This week") }.font(.system(size: 12)).foregroundStyle(p.muted)
+                    HStack { Text("24 weeks ago"); Spacer(); Text("Latest") }.font(.system(size: 12)).foregroundStyle(p.muted)
                 }.accessibilityElement().accessibilityLabel("Last 24 weeks: came \(c.came), absent \(c.absent), good reason \(c.excused)")
                 DatePicker("Service on", selection: $service, in: ...Date(), displayedComponents: .date).font(.system(size: 16)).foregroundStyle(p.ink)
                 MarkButtons(x: x, day: service, now: now, wide: true)
@@ -330,7 +358,7 @@ struct PersonView: View {
     private func history(_ f: Flock, _ x: Person) -> some View {
         let logs = (f.logs[id] ?? []).filter { l in
             let k = LogKind.of(l.kind)
-            switch show { case "church": return Attend(rawValue: l.kind) != nil; case "contact": return k.contact && !k.visit; case "visit": return k.visit; case "prayed": return l.kind == "prayed"; case "note": return !l.text.isEmpty; default: return true }
+            switch show { case "church": return Attend(rawValue: l.kind) != nil; case "contact": return k.contact && !k.visit; case "visit": return k.visit || l.kind == "passvisit"; case "prayed": return l.kind == "prayed" || l.kind == "passpray"; case "note": return !l.text.isEmpty; default: return true }
         }
         let shown = Array(logs.prefix(allLogs ? logs.count : 20)), month = { (l: LogItem) in Date(ms: l.at).formatted(.dateTime.month(.wide).year()) }
         return card("History", logs.isEmpty ? "" : "\(logs.count)") {
@@ -419,8 +447,9 @@ struct PrayerTime: View {
                 }
                 .id(at).transition(.asymmetric(insertion: .move(edge: .trailing), removal: .move(edge: .leading)).combined(with: .opacity))
                 HStack(spacing: 10) {
-                    Button { step() } label: { Text("Skip").font(.system(size: 17, weight: .medium)).frame(maxWidth: .infinity).frame(height: 56).background(Capsule().fill(.white.opacity(0.16))) }.frame(maxWidth: 110)
-                    Button { if !m.flock.prayedToday(x.id) { m.togglePrayed(x.id) }; prayed += 1; step() } label: { Label("Prayed", systemImage: "heart.fill").font(.system(size: 17, weight: .semibold)).foregroundStyle(.black).frame(maxWidth: .infinity).frame(height: 56).background(Capsule().fill(.white)) }
+                    Button { step() } label: { Text("Later").font(.system(size: 17, weight: .medium)).frame(maxWidth: .infinity).frame(height: 56).background(Capsule().fill(.white.opacity(0.16))) }.frame(maxWidth: 92)
+                    Button { if !m.flock.prayedToday(x.id) { m.log(x.id, .pray, Date(), false) }; step() } label: { Text("Pass").font(.system(size: 17, weight: .medium)).frame(maxWidth: .infinity).frame(height: 56).background(Capsule().fill(.white.opacity(0.16))) }.frame(maxWidth: 92)
+                    Button { if !m.flock.prayedToday(x.id) { m.log(x.id, .pray, Date(), true) }; prayed += 1; step() } label: { Label("Prayed", systemImage: "heart.fill").font(.system(size: 17, weight: .semibold)).foregroundStyle(.black).frame(maxWidth: .infinity).frame(height: 56).background(Capsule().fill(.white)) }
                 }.buttonStyle(Press()).padding(.horizontal, 20).padding(.bottom, 12).frame(maxWidth: 560)
             } else {
                 VStack(spacing: 12) {

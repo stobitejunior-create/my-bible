@@ -57,7 +57,7 @@ struct MacSide: View {
                         row(x.0, x.1, m.tab == .library && lib == x.2) { lib = x.2; m.tab = .library; m.libHome += 1 }
                     }
                     head("Shepherding")
-                    ForEach([("Dashboard", "square.grid.2x2", "dash"), ("People", "person.2", "people"), ("Church", "building.columns", "church")], id: \.2) { x in
+                    ForEach([("Dashboard", "square.grid.2x2", "dash"), ("People", "person.2", "people"), ("Log", "checklist", "church")], id: \.2) { x in
                         row(x.0, x.1, m.tab == .shepherd && m.shepPart == x.2) { m.openShepherd(x.2) }
                     }
                 }.padding(.horizontal, 12).padding(.bottom, 16)

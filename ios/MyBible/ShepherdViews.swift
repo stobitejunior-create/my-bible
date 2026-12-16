@@ -62,7 +62,7 @@ struct LogForm: View {
                 VStack(spacing: 18) {
                     if let who { VStack(spacing: 8) { Avatar(x: who, size: 72); Text(me ? "My walk" : who.name).font(.system(size: 22, weight: .semibold)).foregroundStyle(p.ink) } }
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
-                        ForEach(LogKind.list(me: me) + (["missed", "excused"].contains(kind0) ? [LogKind.of("missed"), LogKind.of("excused")] : []), id: \.id) { k in
+                        ForEach(LogKind.list(me: me) + (["missed", "excused"].contains(kind0) ? [LogKind.of("missed"), LogKind.of("excused")] : kind0.hasPrefix("pass") ? [LogKind.of(kind0)] : []), id: \.id) { k in
                             let on = l.kind == k.id, c = k.color(p)
                             Button { withAnimation(.snappy(duration: 0.2)) { l.kind = k.id } } label: {
                                 VStack(spacing: 7) { Image(systemName: k.icon).font(.system(size: 19, weight: .medium)).frame(height: 23).foregroundStyle(on ? (p.dark ? .black : .white) : c); Text(k.id == "church" ? "Church" : k.id == "missed" ? "Absent" : k.id == "excused" ? "Good reason" : k.name).font(.system(size: 13, weight: .medium)).lineLimit(1).minimumScaleFactor(0.75).foregroundStyle(on ? (p.dark ? .black : .white) : p.ink) }

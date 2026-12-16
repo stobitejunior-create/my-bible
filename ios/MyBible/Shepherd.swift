@@ -129,6 +129,10 @@ enum Duty: String, CaseIterable, Identifiable {
     var key: WritableKeyPath<Person, Int> { switch self { case .reach: \.every; case .visit: \.visit; case .pray: \.pray } }
     var choices: [Int] { switch self { case .reach: [1, 3, 7, 14, 30, 60, 90, 0]; case .visit: [7, 14, 30, 60, 90, 180, 0]; case .pray: [1, 2, 3, 7, 14, 30, 0] } }
     func counts(_ l: LogItem) -> Bool { let k = LogKind.of(l.kind); return switch self { case .reach: k.contact; case .visit: k.visit; case .pray: l.kind == "prayed" } }
+    /// Passing: this time was let go. It settles what was due, so it comes round again at its next time, and is kept as a log of its own.
+    var pass: String { "pass" + rawValue }
+    var canPass: Bool { self != .reach }
+    var past: String { switch self { case .reach: "Followed up"; case .visit: "Visited"; case .pray: "Prayed" } }
     func on(_ x: Person) -> Bool { self == .pray ? x.isMe || x.care.contains("pray") : x.looked }
 }
 /// One thing to do for one person, and the day it is due.
@@ -158,9 +162,9 @@ struct LogKind { let id: String, name: String, icon: String
     var visit: Bool { ["visited", "met", "study"].contains(id) }
     static let all = [LogKind(id: "prayed", name: "Prayed", icon: "heart"), LogKind(id: "reached", name: "Followed up", icon: "checkmark.message"), LogKind(id: "called", name: "Called", icon: "phone"), LogKind(id: "messaged", name: "Messaged", icon: "message"),
         LogKind(id: "visited", name: "Visited", icon: "house"), LogKind(id: "met", name: "Met up", icon: "person.2"), LogKind(id: "church", name: "Came to church", icon: "building.columns"), LogKind(id: "missed", name: "Didn’t come to church", icon: "xmark"), LogKind(id: "excused", name: "Good reason, no church", icon: "hand.raised"), LogKind(id: "study", name: "Bible study", icon: "book"),
-        LogKind(id: "read", name: "Read the Bible", icon: "book"), LogKind(id: "fasted", name: "Fasted", icon: "sun.horizon"), LogKind(id: "note", name: "Note", icon: "square.and.pencil")]
+        LogKind(id: "read", name: "Read the Bible", icon: "book"), LogKind(id: "fasted", name: "Fasted", icon: "sun.horizon"), LogKind(id: "passvisit", name: "Passed a visit", icon: "xmark"), LogKind(id: "passpray", name: "Passed on prayer", icon: "xmark"), LogKind(id: "note", name: "Note", icon: "square.and.pencil")]
     static func of(_ id: String) -> LogKind { all.first { $0.id == id } ?? all[all.count - 1] }
-    static func list(me: Bool) -> [LogKind] { all.filter { me ? ["prayed", "read", "fasted", "church", "note"].contains($0.id) : !["read", "fasted", "missed", "excused"].contains($0.id) } }
+    static func list(me: Bool) -> [LogKind] { all.filter { me ? ["prayed", "read", "fasted", "church", "note"].contains($0.id) : !["read", "fasted", "missed", "excused", "passvisit", "passpray"].contains($0.id) } }
 }
 
 /// Everything about the people, sorted out once for a screen.
@@ -198,6 +202,22 @@ struct Flock {
     /// How often, in days: their own, or what you set for everyone.
     func often(_ x: Person, _ d: Duty) -> Int { x.isMe ? (d == .pray ? x.pray : 0) : x.own.contains(d.rawValue) ? x[keyPath: d.key] : me.defs[d.at] }
     func last(_ x: Person, _ d: Duty) -> Double? { last(x.id) { d.counts($0) } }
+    /// The last time it was done or passed.
+    func settled(_ x: Person, _ d: Duty) -> Double? { last(x.id) { d.counts($0) || $0.kind == d.pass } }
+    /// Done (true), passed (false) or neither, on one day.
+    func state(_ x: Person, _ d: Duty, _ day: Date) -> Bool? {
+        let l = (logs[x.id] ?? []).filter { (d.counts($0) || $0.kind == d.pass) && Calendar.current.isDate(Date(ms: $0.at), inSameDayAs: day) }
+        return l.isEmpty ? nil : l.contains { d.counts($0) }
+    }
+    /// Each time it was done or passed, the oldest first: one a day, and done wins.
+    func times(_ x: Person, _ d: Duty) -> [Bool] {
+        var out: [(day: Date, done: Bool)] = []
+        for l in logs[x.id] ?? [] where d.counts(l) || l.kind == d.pass {
+            let day = Calendar.current.startOfDay(for: Date(ms: l.at)), done = d.counts(l)
+            if let e = out.last, e.day == day { if done { out[out.count - 1].done = true } } else { out.append((day, done)) }
+        }
+        return out.reversed().map(\.done)
+    }
     func today(_ x: Person, _ d: Duty) -> LogItem? { logs[x.id]?.first { d.counts($0) && Calendar.current.isDateInToday(Date(ms: $0.at)) } }
     /// The day it is due: the day you set, or so long after the last time. Someone new is due the day you add them (a visit, within a week).
     func due(_ x: Person, _ d: Duty) -> Date? {
@@ -205,12 +225,12 @@ struct Flock {
         if d == .reach, x.next > 0 { return after(0, x.next) }
         if d == .visit, x.visitOn > 0 { return after(0, x.visitOn) }
         if let r = x.plan(d), d.on(x) {        // a set day and time: the first one since you last did it
-            let c = Calendar.current, from = last(x, d).flatMap { c.date(byAdding: .day, value: 1, to: c.startOfDay(for: Date(ms: $0))) } ?? .distantPast
+            let c = Calendar.current, from = settled(x, d).flatMap { c.date(byAdding: .day, value: 1, to: c.startOfDay(for: Date(ms: $0))) } ?? .distantPast
             return r.next(from).map { c.startOfDay(for: $0) }
         }
         let n = often(x, d)
         guard n > 0, d.on(x) else { return nil }
-        return last(x, d).map { after(n, $0) } ?? after(d == .visit ? min(7, n) : 0, x.made)
+        return settled(x, d).map { after(n, $0) } ?? after(d == .visit ? min(7, n) : 0, x.made)
     }
     /// The time of day it is set for, on the day it is due: a planned visit, or a set day and time.
     func clock(_ j: Job) -> Date? { j.duty == .visit && j.x.visitOn > 0 ? Date(ms: j.x.visitOn) : j.x.plan(j.duty)?.on(j.due) }
@@ -326,6 +346,19 @@ extension AppModel {
             if y.visitOn == 0 { y.visitOn = l.wasVisit }
             if y != x { save(y) }
         }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+    /// Log a visit or prayer for a day: done, passed, or nil to take it off.
+    func log(_ id: String, _ d: Duty, _ day: Date, _ done: Bool?) {
+        let c = Calendar.current
+        for l in flock.logs[id] ?? [] where (d.counts(l) || l.kind == d.pass) && c.isDate(Date(ms: l.at), inSameDayAs: day) { untick(l) }
+        guard let done, let was = flock.person(id) else { return }
+        let today = c.isDateInToday(day), at = today ? now : (c.date(bySettingHour: 12, minute: 0, second: 0, of: day) ?? day).ms
+        if today, done { tick(id, d); return }
+        // a visit you had planned is settled too, once its day has come (or now, when you pass it)
+        let settles = d == .visit && was.visitOn > 0 && (today || c.startOfDay(for: Date(ms: was.visitOn)) <= c.startOfDay(for: day))
+        save(LogItem(pid: id, kind: done ? d.kind : d.pass, at: at, wasVisit: settles ? was.visitOn : 0))
+        if settles, var x = flock.person(id), x.visitOn > 0 { x.visitOn = 0; save(x) }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
     /// Put something off to another day.

@@ -24,6 +24,8 @@ struct ShepherdView: View {
     @State private var quiet = !Remind.any      // no notifications turned on yet
     @State private var allPrayer = false             // the whole prayer list is open
     @State private var showDone = false
+    @State private var book = "church"      // what the Log shows: church, visit or pray
+    @State private var logDay = Calendar.current.startOfDay(for: Date())
     @State private var ticking: Set<String> = []     // just ticked: shown filled for a moment before it leaves the list
     @State private var pick: Date? = nil             // the day tapped in the week strip
     @State private var day = ShepherdView.lastSunday()
@@ -37,25 +39,25 @@ struct ShepherdView: View {
         let f = m.flock
         NavigationStack(path: $path) {
             VStack(spacing: 0) {
-                if !Mac.on { Picker("", selection: Binding(get: { m.shepPart }, set: { p in withAnimation(.snappy) { m.shepPart = p } })) { Text("Dashboard").tag("dash"); Text("People").tag("people"); Text("Church").tag("church") }
+                if !Mac.on { Picker("", selection: Binding(get: { m.shepPart }, set: { p in withAnimation(.snappy) { m.shepPart = p } })) { Text("Dashboard").tag("dash"); Text("People").tag("people"); Text("Log").tag("church") }
                     .pickerStyle(.segmented).padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: 680) }
                 if Mac.on {
                     switch part {
                     case "people": people(f)
-                    case "church": church(f)
+                    case "church": record(f)
                     default: dashboard(f)
                     }
                 } else {
                     // swipe left and right between the three, as in the Library
                     TabView(selection: Binding(get: { ["people", "church"].contains(m.shepPart) ? m.shepPart : "dash" }, set: { m.shepPart = $0 })) {
-                        dashboard(f).tag("dash"); people(f).tag("people"); church(f).tag("church")
+                        dashboard(f).tag("dash"); people(f).tag("people"); record(f).tag("church")
                     }
                     .tabViewStyle(.page(indexDisplayMode: .never)).ignoresSafeArea(edges: .bottom)
                 }
             }
             .background(GlassBack())
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-            .navigationTitle(!Mac.on ? "Shepherding" : part == "people" ? "People" : part == "church" ? "Church" : "Dashboard").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(!Mac.on ? "Shepherding" : part == "people" ? "People" : part == "church" ? "Log" : "Dashboard").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button { rhythm = true } label: { Image(systemName: "slider.horizontal.3") }.accessibilityLabel("How often") }
                 ToolbarItem(placement: .topBarLeading) { Button { notify = true } label: { Image(systemName: quiet ? "bell" : "bell.fill") }.accessibilityLabel("Notifications") }
@@ -73,7 +75,7 @@ struct ShepherdView: View {
         .onChange(of: m.shepGo, initial: true) { _, g in
             guard let g else { return }
             m.shepGo = nil; praying = false; adding = nil; logging = nil; planning = nil; rhythm = false; notify = false
-            if g.hasPrefix("person/") { path = [String(g.dropFirst(7))] } else { path = []; m.shepPart = ["church", "people"].contains(g) ? g : "dash"; if g == "church" { day = Self.lastSunday() }; if g == "pray", !m.flock.toPray.isEmpty { Task { try? await Task.sleep(for: .milliseconds(400)); praying = true } } }
+            if g.hasPrefix("person/") { path = [String(g.dropFirst(7))] } else { path = []; m.shepPart = ["church", "people"].contains(g) ? g : "dash"; if g == "church" { book = "church"; day = Self.lastSunday() }; if g == "pray", !m.flock.toPray.isEmpty { Task { try? await Task.sleep(for: .milliseconds(400)); praying = true } } }
         }
         .onAppear { if UserDefaults.standard.bool(forKey: "openPerson"), path.isEmpty, let x = m.flock.here.first { path = [x.id] } }      // a launch argument only, like openPart
     }
@@ -104,11 +106,11 @@ struct ShepherdView: View {
         let due = jobs.filter { $0.due <= now }, of = { (d: Duty) in due.filter { $0.duty == d } }
         let soon = jobs.filter { $0.due > now && $0.due < week && $0.duty != .pray }, births = f.here.compactMap { x in Birthday.next(x.birthday).map { (x, $0) } }.filter { $0.1 < week }.sorted { $0.1 < $1.1 }
         let cake = births.filter { c.isDateInToday($0.1) }, cakes = births.filter { !c.isDateInToday($0.1) }
-        let did = f.here.flatMap { f.logs[$0.id] ?? [] }.filter { (LogKind.of($0.kind).contact || $0.kind == "prayed") && c.isDateInToday(Date(ms: $0.at)) }.sorted { $0.at > $1.at }
+        let did = f.here.flatMap { f.logs[$0.id] ?? [] }.filter { (LogKind.of($0.kind).contact || $0.kind == "prayed" || $0.kind.hasPrefix("pass")) && c.isDateInToday(Date(ms: $0.at)) }.sorted { $0.at > $1.at }
         let missing = f.missing
         return ScrollViewReader { proxy in
             let top = Group {
-                header(due, done: did.count) { d in withAnimation { proxy.scrollTo(d.rawValue, anchor: .top) } }
+                header(due, done: did.filter { !$0.kind.hasPrefix("pass") }.count) { d in withAnimation { proxy.scrollTo(d.rawValue, anchor: .top) } }
                 if f.here.isEmpty { welcome } else if quiet { remindMe }
             }
             let work = Group {
@@ -197,6 +199,7 @@ struct ShepherdView: View {
             line(x, when, j.due < now ? p.red : p.muted, more: more, lead: 4) {
                 if j.duty == .reach, !x.digits.isEmpty { round("phone.fill", "Call \(x.name)") { open("tel:", x) } }
                 if j.duty == .visit, !x.address.isEmpty { round("location.fill", "Directions to \(x.name)") { directions(x) } }
+                if j.duty.canPass { Button { withAnimation(.snappy) { m.log(x.id, j.duty, Date(), false) } } label: { Text("Pass").font(.system(size: 13.5, weight: .semibold)).foregroundStyle(p.ink).padding(.horizontal, 12).frame(height: 36).background(Capsule().fill(p.ink.opacity(0.06))).contentShape(Capsule()) }.buttonStyle(Press()).accessibilityLabel("Pass this time: \(x.name)") }
                 Menu { actions(j) } label: { Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold)).foregroundStyle(p.muted).frame(width: 34, height: 44).contentShape(Rectangle()) }.accessibilityLabel("More for \(x.name)")
             }
         }.padding(.leading, 6).contextMenu { actions(j) }
@@ -257,7 +260,7 @@ struct ShepherdView: View {
                 VStack(spacing: 0) {
                     divided(l) { i in
                         if let x = f.person(i.pid) {
-                            let k = LogKind.of(i.kind), next = f.due(x, i.kind == "prayed" ? .pray : k.visit ? .visit : .reach)
+                            let k = LogKind.of(i.kind), next = f.due(x, ["prayed", "passpray"].contains(i.kind) ? .pray : k.visit || i.kind == "passvisit" ? .visit : .reach)
                             HStack(spacing: 0) {
                                 Button { withAnimation(.snappy) { m.untick(i) } } label: { Tick(on: true, color: p.faint) }.buttonStyle(.plain).accessibilityLabel("Take back: \(k.name) \(x.name)")
                                 line(x, k.name, p.muted, more: next.map { $0 > Date() ? "next \($0.day)" : "" } ?? "", lead: 4) { round("square.and.pencil", "Write about it") { logging = i } }
@@ -337,22 +340,89 @@ struct ShepherdView: View {
         }
     }
 
+    // MARK: the log
+    /// Church, visits and prayer, each marked the same way: pick the day, then done or not for each person.
+    @ViewBuilder private func record(_ f: Flock) -> some View {
+        switch book {
+        case "visit": register(f, .visit)
+        case "pray": register(f, .pray)
+        default: church(f)
+        }
+    }
+    private var books: some View {
+        Picker("", selection: Binding(get: { book }, set: { b in withAnimation(.snappy) { book = b } })) { Text("Church").tag("church"); Text("Visits").tag("visit"); Text("Prayer").tag("pray") }.pickerStyle(.segmented).frame(maxWidth: 420)
+    }
+    /// One day in the strip along the top.
+    private func dayTile(_ d: Date, _ top: String, _ under: String, on: Bool, _ go: @escaping () -> Void) -> some View {
+        Button { withAnimation(.snappy) { go() } } label: {
+            VStack(spacing: 1) { Text(top).font(.system(size: 12, weight: .medium)).opacity(0.8); Text(d.formatted(.dateTime.day())).font(.system(size: 22, weight: .semibold)).monospacedDigit(); Text(under).font(.system(size: 11.5)).opacity(0.8).lineLimit(1).minimumScaleFactor(0.8) }
+                .foregroundStyle(on ? .white : p.ink).frame(width: 64, height: 78).background { if on { RoundedRectangle(cornerRadius: 22, style: .continuous).fill(p.accent) } }.pane(p, RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }.buttonStyle(Press()).accessibilityElement(children: .combine).accessibilityAddTraits(on ? .isSelected : [])
+    }
+    /// Visits or prayer for a day: done or passed, with how each of the last times went.
+    private func register(_ f: Flock, _ d: Duty) -> some View {
+        let cal = Calendar.current, now = cal.startOfDay(for: Date()), all = f.here.filter { d.on($0) }, marks = Dictionary(uniqueKeysWithValues: all.map { ($0.id, f.state($0, d, logDay)) })
+        let due = Dictionary(uniqueKeysWithValues: all.map { ($0.id, f.due($0, d)) }), left = all.filter { x in marks[x.id] == .some(nil) && (due[x.id] ?? nil).map { $0 <= logDay } ?? false }
+        let n = { (v: Bool) in all.filter { marks[$0.id] == .some(v) }.count }, days = (0..<14).compactMap { cal.date(byAdding: .day, value: -$0, to: now) }
+        return page {
+            books
+            if f.here.isEmpty { welcome } else if all.isEmpty { Text(d == .pray ? "Nobody is on your prayer list yet." : "Nobody to visit yet.").font(.system(size: 14.5)).foregroundStyle(p.muted).padding(.leading, 6) } else {
+                VStack(alignment: .leading, spacing: 12) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(days, id: \.self) { x in
+                                let k = all.filter { f.state($0, d, x) == true }.count
+                                dayTile(x, x == now ? "Today" : x.formatted(.dateTime.weekday(.abbreviated)), k > 0 ? "\(k) \(d.past.lowercased())" : "–", on: cal.isDate(x, inSameDayAs: logDay)) { logDay = x }
+                            }
+                        }.padding(.horizontal, 16).padding(.vertical, 1)
+                    }.scrollClipDisabled().padding(.horizontal, -16)
+                    DatePicker("Another day", selection: Binding(get: { logDay }, set: { logDay = cal.startOfDay(for: $0) }), in: ...Date(), displayedComponents: .date).font(.system(size: 15)).foregroundStyle(p.ink).padding(.leading, 18).padding(.trailing, 9).frame(height: 50).pane(p, Capsule())
+                }
+                VStack(spacing: 12) {
+                    HStack(spacing: 8) { Fact(n: "\(n(true))", t: d.past, color: Attend.came.color(p)); Fact(n: "\(n(false))", t: "Passed", color: Attend.absent.color(p)); Fact(n: "\(left.count)", t: "Still due", color: left.isEmpty ? p.muted : nil) }
+                    if !left.isEmpty && n(true) + n(false) > 0 { Button { withAnimation(.snappy) { for x in left { m.log(x.id, d, logDay, false) } } } label: { Text(left.count == 1 ? "Pass the last one" : "Pass the other \(left.count)").font(.system(size: 15, weight: .semibold)).foregroundStyle(Attend.absent.color(p)).frame(maxWidth: .infinity).frame(height: 44).background(Capsule().fill(Attend.absent.color(p).opacity(0.12))) }.buttonStyle(Press()) }
+                }.padding(14).pane(p, RoundedRectangle(cornerRadius: 22, style: .continuous))
+                VStack(spacing: 10) {
+                    ForEach(all) { x in
+                        let t = f.times(x, d), when = due[x.id] ?? nil, late = when.map { $0 < now } ?? false, v = marks[x.id] ?? nil
+                        let a = when.map { late ? Job(x: x, duty: d, due: $0).lateText.capitalizedFirst : $0 == now ? "Due today" : "Next " + $0.day } ?? "No day set"
+                        VStack(spacing: 12) {
+                            HStack(spacing: 12) {
+                                Button { path.append(x.id) } label: {
+                                    HStack(spacing: 12) {
+                                        Avatar(x: x, size: 48)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(x.name).font(.system(size: 17, weight: .semibold)).foregroundStyle(p.ink).lineLimit(1).minimumScaleFactor(0.85)
+                                            (Text(a).foregroundStyle(late ? p.red : p.muted) + Text(t.count >= 3 ? " · \(t.suffix(16).filter { $0 }.count) of last \(min(16, t.count))" : "").foregroundStyle(p.muted)).font(.system(size: 13.5)).lineLimit(1).minimumScaleFactor(0.8)
+                                        }
+                                        Spacer(minLength: 0)
+                                    }.contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                                PassButtons(x: x, duty: d, day: logDay, now: v)
+                            }
+                            Times(l: t, n: 16)
+                        }.padding(14).pane(p, RoundedRectangle(cornerRadius: 22, style: .continuous), glow: [Avatar.color(x, p)])
+                    }
+                    HStack(spacing: 14) { ForEach([Attend.came, .absent], id: \.self) { k in HStack(spacing: 5) { Week(mark: k, r: 3, icon: false).frame(width: 12, height: 12); Text(k == .came ? d.past : "Passed") } }; Spacer(); Text("Last 16 times") }.font(.system(size: 12.5)).foregroundStyle(p.muted).padding(.horizontal, 8).padding(.top, 2)
+                }
+            }
+        }
+    }
+
     // MARK: the church register
     private func church(_ f: Flock) -> some View {
         let all = f.here, cal = Flock.cal, now = Dictionary(uniqueKeysWithValues: all.map { ($0.id, f.mark($0.id, day)) }), left = all.filter { now[$0.id] == .some(nil) }
         let count = { (k: Attend) in all.filter { now[$0.id] == .some(k) }.count }, stats = Dictionary(uniqueKeysWithValues: all.map { ($0.id, f.church($0)) })
         let sundays = (0..<12).compactMap { cal.date(byAdding: .day, value: -7 * $0, to: Self.lastSunday()) }
         return page {
+            books
             if all.isEmpty { welcome } else {
                 VStack(alignment: .leading, spacing: 12) {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(sundays, id: \.self) { d in
                                 let on = cal.isDate(d, inSameDayAs: day), n = all.filter { f.mark($0.id, d) == .came }.count, any = all.contains { f.mark($0.id, d) != nil }
-                                Button { withAnimation(.snappy) { day = d } } label: {
-                                    VStack(spacing: 1) { Text(d.formatted(.dateTime.month(.abbreviated))).font(.system(size: 12, weight: .medium)).opacity(0.8); Text(d.formatted(.dateTime.day())).font(.system(size: 22, weight: .semibold)).monospacedDigit(); Text(any ? "\(n) came" : "–").font(.system(size: 11.5)).opacity(0.8) }
-                                        .foregroundStyle(on ? .white : p.ink).frame(width: 64, height: 78).background { if on { RoundedRectangle(cornerRadius: 22, style: .continuous).fill(p.accent) } }.pane(p, RoundedRectangle(cornerRadius: 22, style: .continuous))
-                                }.buttonStyle(Press()).accessibilityElement(children: .combine).accessibilityAddTraits(on ? .isSelected : [])
+                                dayTile(d, d.formatted(.dateTime.month(.abbreviated)), any ? "\(n) came" : "–", on: on) { day = d }
                             }
                         }.padding(.horizontal, 16).padding(.vertical, 1)
                     }.scrollClipDisabled().padding(.horizontal, -16)

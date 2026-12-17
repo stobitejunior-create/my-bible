@@ -243,7 +243,8 @@ struct ListChoices: View {
     @Environment(AppModel.self) private var m
     let book: Book; let new: (Making) -> Void
     var body: some View {
-        let want = m.isIn(book, "want")
+        let want = m.isIn(book, "want"), done = m.finished(book)
+        Button { m.finish(book, !done) } label: { Label(done ? "Mark as not finished" : "Mark as finished", systemImage: done ? "circle" : "checkmark.circle") }
         Button { m.put(book, in: "want", !want) } label: { Label(want ? "Remove from Want to Read" : "Want to Read", systemImage: want ? "minus.circle" : "arrow.right.circle") }
         Menu {
             ForEach(m.handLists.dropFirst()) { l in let on = m.isIn(book, l.id); Button { m.put(book, in: l.id, !on) } label: { if on { Label(l.name, systemImage: "checkmark") } else { Text(l.name) } } }

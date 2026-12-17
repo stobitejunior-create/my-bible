@@ -143,12 +143,17 @@ struct BookPage: View {
                     let b = Button { read(c) } label: { Text(say(c, l)).lineLimit(1).fixedSize() }.buttonStyle(PillStyle(p: p, primary: c == last))
                     if c == last { b.keyboardShortcut(.defaultAction) } else { b }
                 }
+                let done = m.finished(book)
+                Button { UISelectionFeedbackGenerator().selectionChanged(); m.finish(book, !done) } label: {
+                    Label(done ? "Finished" : "Mark as finished", systemImage: done ? "checkmark.circle.fill" : "circle").lineLimit(1).fixedSize()
+                        .font(.system(size: 14, weight: .medium)).foregroundStyle(done ? p.ink : p.muted).padding(.horizontal, 14).frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel(done ? "Finished. Mark as not finished" : "Mark as finished")
             }
         }.padding(.horizontal, w * 0.15)
     }
     private func say(_ c: Book, _ l: [Book]) -> String {
         let pct = m.rpos[c.key]?["pct"] as? Double, name = l.count > 1 ? " " + c.label(l) : ""
-        return pct.map { $0 > 0.995 ? "Read\(name) again" : "Continue\(name)" + ($0 < 0.01 ? "" : " · \(Int($0 * 100))%") } ?? "Read\(name)"
+        return pct.map { $0 > 0.995 && m.finished(c) ? "Read\(name) again" : "Continue\(name)" + ($0 < 0.01 ? "" : " · \(min(99, Int($0 * 100)))%") } ?? "Read\(name)"
     }
     private var words: some View {
         let parts = book.title.components(separatedBy: ": ")

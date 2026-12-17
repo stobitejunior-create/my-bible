@@ -579,7 +579,8 @@ private struct BookState: View {
     let book: Book; let size: CGFloat
     var body: some View {
         let shelf = Shelf.shared
-        if let pct = m.rpos[shelf.last(book, m).key]?["pct"] as? Double { Text(pct > 0.995 ? "Finished" : "\(max(1, Int(pct * 100)))%").font(.system(size: size).monospacedDigit()) }
+        let pct = m.rpos[shelf.last(book, m).key]?["pct"] as? Double, done = m.finished(book)
+        if done || pct != nil { Text(done ? "Finished" : "\(min(99, max(1, Int((pct ?? 0) * 100))))%").font(.system(size: size).monospacedDigit()) }
         else if shelf.isNew(book) { Text("NEW").font(.system(size: size - 2, weight: .bold)).foregroundStyle(p.bg).padding(.horizontal, 7).padding(.vertical, 2).background(Capsule().fill(p.ink)) }
     }
 }

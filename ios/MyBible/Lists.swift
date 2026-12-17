@@ -1,7 +1,7 @@
 // Collections of books. One kind you fill by hand; the other ("smart") has rules and fills itself.
 // They are kept with the reading places, as "list:<id>" (a collection) and "in:<id>:<book key>" (a book put in it or taken out),
 // each with the time it last changed. So they go to your other devices like places do, and two devices can add books to the
-// same collection without losing any. A device on an older version of the app passes them on untouched.
+// same collection without losing any. "in:finished:<book key>" is a book you marked as finished, or as not finished. A device on an older version of the app passes them on untouched.
 
 import SwiftUI
 
@@ -49,9 +49,11 @@ struct BookList: Identifiable, Equatable {
 /// Every collection of your own, and what was put in each by hand. Worked out once for each change.
 struct Lists {
     var own: [BookList] = [], inside: [String: [(key: String, file: String, t: Double)]] = [:]
+    var ends: [(key: String, file: String, on: Bool, t: Double)] = []       // marked as finished or not finished by hand
     init(_ r: [String: [String: Any]]) {
         for (k, d) in r {
             if k.hasPrefix("list:") { if let l = BookList(String(k.dropFirst(5)), d) { own.append(l) } }
+            else if k.hasPrefix("in:finished:") { ends.append((String(k.dropFirst(12)), d["fn"] as? String ?? "", d["on"] as? Bool ?? false, ShepDoc.num(d["t"]))) }
             else if k.hasPrefix("in:"), d["on"] as? Bool == true {
                 let p = k.split(separator: ":", maxSplits: 2).map(String.init); if p.count == 3 { inside[p[1], default: []].append((p[2], d["fn"] as? String ?? "", ShepDoc.num(d["t"]))) }
             }
@@ -83,6 +85,21 @@ extension AppModel {
         if on { if !isIn(b, id) { note("in:\(id):\(b.key)", ["on": true, "fn": b.file.precomposedStringWithCanonicalMapping]) } }
         else { for x in lists.inside[id] ?? [] where bookNow(x.key, x.file)?.id == b.id { note("in:\(id):\(x.key)", ["on": false]) } }
     }
+    /// Books marked by hand as finished or not finished, by id: the last thing you said about each.
+    var ends: [String: (on: Bool, t: Double)] {
+        lists.ends.reduce(into: [:]) { r, x in if let b = bookNow(x.key, x.file), x.t >= r[b.id]?.t ?? 0 { r[b.id] = (x.on, x.t) } }
+    }
+    /// Finished: you marked it, or you read to the end (after any time you marked it as not finished).
+    func finished(_ b: Book) -> Bool { finished(b, ends) }
+    private func finished(_ b: Book, _ ends: [String: (on: Bool, t: Double)]) -> Bool {
+        let s = Shelf.shared, mark = ends[s.front(b).id], d = rpos[s.last(b, self).key]
+        if mark?.on == true { return true }
+        return (d?["pct"] as? Double ?? 0) > 0.995 && ShepDoc.num(d?["t"]) > mark?.t ?? -1
+    }
+    func finish(_ b: Book, _ on: Bool) {
+        let b = Shelf.shared.front(b)
+        note("in:finished:\(b.key)", ["on": on, "fn": b.file.precomposedStringWithCanonicalMapping])
+    }
     /// What is in a collection now, by title.
     func books(_ l: BookList) -> [Book] {
         let s = Shelf.shared
@@ -96,9 +113,7 @@ extension AppModel {
         switch r.field {
         case .author: yes = { $0.author.localizedStandardContains(v) }
         case .title: yes = { b in s.copies(b).contains { $0.title.localizedStandardContains(v) } }
-        case .progress: yes = { [rpos] b in
-            guard let pct = rpos[s.last(b, self).key]?["pct"] as? Double else { return v == "new" }
-            return v == (pct > 0.995 ? "finished" : "reading") }
+        case .progress: let e = ends; yes = { [rpos] b in v == (self.finished(b, e) ? "finished" : rpos[s.last(b, self).key]?["pct"] is Double ? "reading" : "new") }
         case .format: yes = { b in s.copies(b).contains { $0.kind == v } }
         case .added: let from = Date().timeIntervalSince1970 - (Double(v) ?? 30) * 86400; yes = { b in s.copies(b).contains { $0.added > from } }
         case .opened: let from = now - (Double(v) ?? 30) * 86_400_000; yes = { [rpos] b in s.copies(b).contains { ShepDoc.num(rpos[$0.key]?["t"]) > from } }

@@ -61,6 +61,8 @@ final class AppModel {
     var shepGo: String? = nil           // a notification or widget asks Shepherding to open here
     var shepPart = UserDefaults.standard.string(forKey: "openPart") ?? "dash"      // dash, people or church
     var libHome = 0                     // the Mac sidebar asks the Library to go back to its first page
+    var libAsk: String? = nil           // and to open a collection ("all" = the list of them)
+    var libList = ""                    // the collection the Library is showing
     var sideOff = UserDefaults.standard.bool(forKey: "sideOff") { didSet { save("sideOff", sideOff) } }
     var navHidden = false               // the Bible hides the bottom bar while you read down
     var jump: Spot? = nil               // another tab asks the Bible to open here (chapter 0-based; v 0 = the whole chapter)
@@ -70,6 +72,9 @@ final class AppModel {
     @ObservationIgnored private var sorted: Flock?
     /// Everyone and everything about them, sorted once for each change.
     var flock: Flock { let s = shep; if let f = sorted { return f }; let f = Flock(s); sorted = f; return f }
+    @ObservationIgnored private var listed: Lists?
+    /// Your book collections, kept with the reading places (see Lists.swift).
+    var lists: Lists { let r = rpos; if let l = listed { return l }; let l = Lists(r); listed = l; return l }
     var marks: [String: Mark] = [:]
     var hi: [String: BookMark] = [:]    // highlights and notes in books, by document id (see BookMarks.swift)
     var bookmarks: [Spot] = []
@@ -77,7 +82,7 @@ final class AppModel {
     var history: [Spot] = []
     var tomb: [String: Double] = [:]
     /// Your place in each book, by book key (the same "r-<key>" documents as the Mac app and phone site): {i, f, pct, bm, t, title, author, fn, k}
-    var rpos: [String: [String: Any]] = [:]    // highlights/notes taken off, and when (so other devices take them off too)
+    var rpos: [String: [String: Any]] = [:] { didSet { listed = nil } }    // highlights/notes taken off, and when (so other devices take them off too)
     // sync
     var session: [String: Any]? = nil      // {access, refresh, exp, email}
     var outbox: [String: [String: Any]] = [:]

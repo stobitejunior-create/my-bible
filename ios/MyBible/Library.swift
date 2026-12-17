@@ -79,6 +79,13 @@ final class Shelf {
     }
     var folderName = UserDefaults.standard.string(forKey: "libraryFolderName") ?? ""
     var scanning = false
+    /// The books already on this device, by id, when last looked at.
+    private(set) var here: Set<String> = []
+    @MainActor func lookHere() async {
+        _ = folder; let l = books
+        let now = await Task.detached(priority: .userInitiated) { [self] in Set(l.filter(isLocal).map(\.id)) }.value
+        if now != here { here = now }
+    }
     var hasFolder: Bool { UserDefaults.standard.data(forKey: "libraryBookmark") != nil }
 
     @ObservationIgnored private let fm = FileManager.default
@@ -240,6 +247,9 @@ final class Shelf {
 struct PDFSource: BookSource { let d: Data; init(data: Data) { d = data }; func data(_ name: String) -> Data? { nil } }
 
 // MARK: the library screen
+/// What can be opened from the Library.
+enum Stop: Hashable { case book(Book), author(String), list(String) }
+
 struct LibraryView: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
@@ -253,13 +263,15 @@ struct LibraryView: View {
     @State private var picking = false
     @State private var reading: Book? = nil
     @State private var renaming: Renaming? = nil
-    @State private var page: Book? = nil
+    @State private var path: [Stop] = []
+    @State private var listing = false          // every collection
+    @State private var making: Making? = nil
     @State private var author: String? = nil
     @State private var searching = false        // the search box is open at the top (the Mac has its own in the window's bar)
     @FocusState private var typing: Bool
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             Group {
                 if !shelf.hasFolder { empty }
                 else if !q.isEmpty { results }
@@ -295,9 +307,19 @@ struct LibraryView: View {
             }
             .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { r in if case .success(let u) = r { shelf.setFolder(u) } }
             .task { if shelf.hasFolder { await shelf.scan(); await BookIndex.shared.refresh() } }
-            .onAppear { if let q = UserDefaults.standard.string(forKey: "openBook"), page == nil { page = shelf.byTitle.first { $0.title.hasPrefix(q) } } }      // a launch argument only, like openTab
-            .navigationDestination(item: $page) { b in BookPage(book: b) { reading = $0 } }
-            .onChange(of: m.libHome) { page = nil; q = ""; searching = false }
+            .onAppear { if let q = UserDefaults.standard.string(forKey: "openBook"), path.isEmpty, let b = shelf.byTitle.first(where: { $0.title.hasPrefix(q) }) { path = [.book(b)] } }      // a launch argument only, like openTab
+            .navigationDestination(for: Stop.self) { s in
+                switch s {
+                case .book(let b): BookPage(book: b) { reading = $0 }
+                case .author(let a): AuthorPage(name: a) { grid($0) }
+                case .list(let id): ListPage(id: id) { grid($0, in: id) }
+                }
+            }
+            .onChange(of: m.libHome) { path = []; q = ""; searching = false }
+            .onChange(of: m.libAsk, initial: true) { _, a in guard let a else { return }; m.libAsk = nil; if a == "all" { listing = true } else { path = [.list(a)]; q = ""; searching = false } }
+            .onChange(of: path) { _, l in m.libList = l.lazy.compactMap { if case .list(let id) = $0 { id } else { nil } }.first ?? "" }
+            .sheet(isPresented: $listing) { ListsSheet { path = [.list($0)] }.carry(m, p) }
+            .sheet(item: $making) { ListForm(making: $0) { _ in }.carry(m, p) }
             .modifier(GettingBook())
             .sheet(item: $renaming) { r in RenameSheet(what: r).carry(m, p) }
             .fullScreenCover(item: $reading) { b in BookReader(book: b).carry(m, p) }
@@ -325,24 +347,28 @@ struct LibraryView: View {
                     if !q.isEmpty { Button { q = ""; typing = true } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(p.faint) }.buttonStyle(.plain).accessibilityLabel("Clear") }
                 }.padding(.horizontal, 14).frame(height: 42).background(Capsule().fill(p.ink.opacity(0.06)))
                 Button("Cancel") { typing = false; withAnimation(.snappy) { q = ""; searching = false } }.font(.system(size: 16)).foregroundStyle(p.ink).buttonStyle(.plain)
-            } else {
-                HStack(spacing: 14) {
-                    ForEach([("reading", "Reading"), ("books", "Books"), ("authors", "Authors")], id: \.0) { x in
-                        Button { withAnimation(.snappy) { tab = x.0 } } label: { name(x.1, tab == x.0) }.buttonStyle(.plain).accessibilityAddTraits(tab == x.0 ? .isSelected : [])
-                    }
-                }
-                Spacer(minLength: 6)
-                Button { withAnimation(.snappy) { searching = true }; typing = true } label: { round("magnifyingglass") }.buttonStyle(.plain).accessibilityLabel("Search")
-                Menu { options } label: { round("ellipsis") }.buttonStyle(.plain).accessibilityLabel("More")
-            }
+            } else { ViewThatFits(in: .horizontal) { parts(19); parts(17) } }
         }
         .padding(.horizontal, edge).frame(height: 60).background(p.bg.ignoresSafeArea(edges: .top))
     }
-    private func name(_ s: String, _ on: Bool) -> some View {
-        Text(s).font(.system(size: 19, weight: .bold)).foregroundStyle(on ? p.ink : p.faint).lineLimit(1).fixedSize().frame(height: 44).contentShape(Rectangle())
+    private func parts(_ size: CGFloat) -> some View {
+        HStack(spacing: 8) {
+            HStack(spacing: size - 5) {
+                ForEach([("reading", "Reading"), ("books", "Books"), ("authors", "Authors")], id: \.0) { x in
+                    Button { withAnimation(.snappy) { tab = x.0 } } label: { name(x.1, tab == x.0, size) }.buttonStyle(.plain).accessibilityAddTraits(tab == x.0 ? .isSelected : [])
+                }
+            }
+            Spacer(minLength: 0)
+            Button { listing = true } label: { round("rectangle.stack") }.buttonStyle(.plain).accessibilityLabel("Collections")
+            Button { withAnimation(.snappy) { searching = true }; typing = true } label: { round("magnifyingglass") }.buttonStyle(.plain).accessibilityLabel("Search")
+            Menu { options } label: { round("ellipsis") }.buttonStyle(.plain).accessibilityLabel("More")
+        }
+    }
+    private func name(_ s: String, _ on: Bool, _ size: CGFloat = 19) -> some View {
+        Text(s).font(.system(size: size, weight: .bold)).foregroundStyle(on ? p.ink : p.faint).lineLimit(1).fixedSize().frame(height: 44).contentShape(Rectangle())
     }
     private func round(_ icon: String) -> some View {
-        Image(systemName: icon).font(.system(size: 17, weight: .semibold)).foregroundStyle(p.ink).frame(width: 42, height: 42).contentShape(Circle()).glass(p, Circle(), touch: true)
+        Image(systemName: icon).font(.system(size: 16, weight: .semibold)).foregroundStyle(p.ink).frame(width: 38, height: 38).contentShape(Circle()).glass(p, Circle(), touch: true)
     }
 
     private var empty: some View {
@@ -365,7 +391,7 @@ struct LibraryView: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             LazyHStack(alignment: .top, spacing: 16) {
                                 ForEach(l) { b in
-                                    Button { page = b } label: {
+                                    Button { go(b) } label: {
                                         VStack(alignment: .leading, spacing: 6) { BookCover(book: b, words: true).frame(width: 104, height: 156); Text(b.title).font(.system(size: 13, weight: .medium)).foregroundStyle(p.ink).lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading) }.frame(width: 104, alignment: .leading)
                                     }.buttonStyle(.plain).contextMenu { choices(b) }
                                 }
@@ -430,7 +456,7 @@ struct LibraryView: View {
     private var authors: some View {
         List(shelf.byAuthor, id: \.name) { g in
             let a = g.name.isEmpty ? "Other books" : g.name
-            NavigationLink { AuthorPage(name: g.name) { grid($0) } } label: {
+            NavigationLink(value: Stop.author(g.name)) {
                 HStack { Text(a).font(.system(size: 16)).foregroundStyle(p.ink); Spacer(); Text("\(g.books.count)").font(.system(size: 14).monospacedDigit()).foregroundStyle(p.muted) }.padding(.vertical, 6)
             }.listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 4, leading: edge, bottom: 4, trailing: edge)).listRowSeparatorTint(p.line)
             .contextMenu { if let b = g.books.first, !b.author.isEmpty { Button { renaming = .author(b) } label: { Label("Rename author", systemImage: "pencil") } } }
@@ -443,18 +469,21 @@ struct LibraryView: View {
     private var edge: CGFloat { two ? 24 : Mac.on ? 36 : 28 }
     private var rows: CGFloat { list ? 0 : Mac.on ? 40 : 28 }
     private var columns: [GridItem] { list ? [GridItem(.flexible())] : two ? Array(repeating: GridItem(.flexible(), spacing: gap, alignment: .top), count: 2) : [GridItem(.adaptive(minimum: Mac.on ? 210 : 158, maximum: Mac.on ? 280 : 220), spacing: gap, alignment: .top)] }
-    private func grid(_ books: [Book]) -> some View {
-        LazyVGrid(columns: columns, spacing: rows) { ForEach(books) { tile($0) } }.padding(.horizontal, edge).padding(.vertical, list ? 2 : 18).padding(.bottom, NavBar.room + 20)
+    private func go(_ b: Book) { if path.last != .book(b) { path.append(.book(b)) } }
+    private func grid(_ books: [Book], in id: String? = nil) -> some View {
+        LazyVGrid(columns: columns, spacing: rows) { ForEach(books) { tile($0, in: id) } }.padding(.horizontal, edge).padding(.vertical, list ? 2 : 18).padding(.bottom, NavBar.room + 20)
     }
-    private func tile(_ b: Book) -> some View {
+    private func tile(_ b: Book, in l: String? = nil) -> some View {
         Group {
-            if list { BookRow(book: b, open: { page = b }) { choices(b) } }
-            else { BookTile(book: b, open: { page = b }) { choices(b) } }
+            if list { BookRow(book: b, open: { go(b) }) { choices(b, in: l) } }
+            else { BookTile(book: b, open: { go(b) }) { choices(b, in: l) } }
         }
     }
-    @ViewBuilder private func choices(_ b: Book) -> some View {
+    @ViewBuilder private func choices(_ b: Book, in list: String? = nil) -> some View {
         let l = shelf.copies(b)
         ForEach(l) { c in Button { reading = c } label: { Label(l.count > 1 ? "Read \(c.label(l))" : "Read", systemImage: "book") } }
+        ListChoices(book: b) { making = $0 }
+        if let list, list != "want", let x = m.list(list), !x.smart { Button { m.put(b, in: list, false) } label: { Label("Remove from \(x.name)", systemImage: "minus.circle") } }
         ForEach(l) { c in Button { BookShare.shared.share(c) } label: { Label(l.count > 1 ? "Share \(c.label(l))" : "Share book", systemImage: "square.and.arrow.up") } }
         ForEach(l) { c in Button { renaming = .book(c) } label: { Label(l.count > 1 ? "Rename \(c.label(l))" : "Rename book or author", systemImage: "pencil") } }
     }

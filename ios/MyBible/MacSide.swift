@@ -54,8 +54,11 @@ struct MacSide: View {
                     row("Shuffle", "shuffle", m.tab == .shuffle) { m.tab = .shuffle }
                     head("Library")
                     ForEach([("Reading", "bookmark.square", "reading"), ("Books", "books.vertical", "books"), ("Authors", "person.crop.circle", "authors")], id: \.2) { x in
-                        row(x.0, x.1, m.tab == .library && lib == x.2) { lib = x.2; m.tab = .library; m.libHome += 1 }
+                        row(x.0, x.1, m.tab == .library && m.libList.isEmpty && lib == x.2) { lib = x.2; m.tab = .library; m.libHome += 1 }
                     }
+                    head("Collections")
+                    ForEach([BookList.ready[0]] + m.lists.own) { l in row(l.name, l.icon, m.tab == .library && m.libList == l.id) { m.tab = .library; m.libAsk = l.id } }
+                    row("All collections", "square.stack.3d.up", false) { m.tab = .library; m.libAsk = "all" }
                     head("Shepherding")
                     ForEach([("Dashboard", "square.grid.2x2", "dash"), ("People", "person.2", "people"), ("Log", "checklist", "church")], id: \.2) { x in
                         row(x.0, x.1, m.tab == .shepherd && m.shepPart == x.2) { m.openShepherd(x.2) }

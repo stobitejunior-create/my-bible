@@ -86,6 +86,7 @@ struct BookPage: View {
     let read: (Book) -> Void
     @State private var about: BookAbout? = nil
     @State private var failed = false
+    @State private var making: Making?
     @State private var more = false
     @State private var away = false        // still in iCloud
     private var copies: [Book] { Shelf.shared.copies(book) }
@@ -113,7 +114,9 @@ struct BookPage: View {
             return true
         }
         .navigationTitle("").navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .primaryAction) { 
+        .sheet(item: $making) { ListForm(making: $0) { _ in }.carry(m, p) }
+        .toolbar { ToolbarItem(placement: .primaryAction) { Menu { ListChoices(book: book) { making = $0 } } label: { Image(systemName: "rectangle.stack.badge.plus") }.accessibilityLabel("Add to collection") }
+            ToolbarItem(placement: .primaryAction) { 
             if copies.count > 1 { Menu { ForEach(copies) { c in Button("Share \(c.label(copies))") { BookShare.shared.share(c) } } } label: { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("Share book") }
             else { Button { BookShare.shared.share(book) } label: { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("Share book") }
          } }

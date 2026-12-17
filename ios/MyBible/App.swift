@@ -89,9 +89,9 @@ struct NavBar: View {
                         Image(systemName: t.icon).symbolVariant(on && t != .shuffle ? .fill : .none).font(.system(size: 18, weight: on ? .semibold : .regular)).frame(height: 22)
                         Text(t.name).font(.system(size: 10.5, weight: on ? .semibold : .medium)).lineLimit(1).minimumScaleFactor(0.8)
                     }
-                    .foregroundStyle(on ? p.accent : p.muted)
+                    .foregroundStyle(p.ink)
                     .frame(maxWidth: .infinity).frame(height: 50)
-                    .background { if on { Capsule().fill(p.accent.opacity(p.dark ? 0.18 : 0.1)).matchedGeometryEffect(id: "on", in: ns) } }
+                    .background { if on { Capsule().fill(p.ink.opacity(p.dark ? 0.14 : 0.08)).matchedGeometryEffect(id: "on", in: ns) } }
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])

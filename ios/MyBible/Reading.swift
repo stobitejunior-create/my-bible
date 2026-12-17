@@ -20,7 +20,7 @@ struct FlowRow: View {
         })
             .font(Fonts.font(m.font, m.fontSize)).foregroundStyle(p.ink)
             .lineSpacing(Fonts.lineSpacing(m.spacing, m.fontSize))
-            .textRenderer(FlowRenderer(verses: verses, box: { boxes.of($0) }, selColor: p.accent.opacity(0.28), dots: p.ink.opacity(0.6)))
+            .textRenderer(FlowRenderer(verses: verses, box: { boxes.of($0) }, selColor: p.accent.opacity(0.28), dots: p.ink.opacity(0.6))).id(p.ink)
             .gesture(WordPress { onPress(first, $0, $1) })
             .onTapGesture(coordinateSpace: .named("chapter")) { pt in if let s = map.spot(pt) { onTap(s.v) } }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("chapter")) } action: { f in for v in verses { map.place(v.n, boxes.of(v.n), f) } }

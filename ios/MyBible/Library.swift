@@ -255,6 +255,8 @@ struct LibraryView: View {
     @State private var renaming: Renaming? = nil
     @State private var page: Book? = nil
     @State private var author: String? = nil
+    @State private var searching = false        // the search box is open at the top (the Mac has its own in the window's bar)
+    @FocusState private var typing: Bool
 
     var body: some View {
         NavigationStack {
@@ -264,16 +266,6 @@ struct LibraryView: View {
                 else {
                     if Mac.on { switch tab { case "books": booksPage; case "authors": authorsWide; default: readingPage } } else {
                     VStack(spacing: 0) {
-                        HStack(spacing: 10) {
-                            Picker("", selection: $tab.animation(.snappy)) {
-                                Image(systemName: "book").accessibilityLabel("Reading").tag("reading")
-                                Image(systemName: "books.vertical").accessibilityLabel("Books").tag("books")
-                                Image(systemName: "person.2").accessibilityLabel("Authors").tag("authors")
-                            }.pickerStyle(.segmented)
-                            if tab == "books" {
-                                sortMenu.transition(.move(edge: .trailing).combined(with: .opacity))
-                            }
-                        }.padding(.horizontal, 16).padding(.vertical, 8)
                         // swipe left and right between the three
                         TabView(selection: $tab) {
                             readingPage.tag("reading"); booksPage.tag("books"); authors.tag("authors")
@@ -284,8 +276,10 @@ struct LibraryView: View {
                     }
                 }
             }
-            .background(GlassBack())
-            .searchable(text: $q, placement: Mac.on ? .automatic : .navigationBarDrawer(displayMode: .automatic), prompt: "Title, author, words or a verse")
+            .safeAreaInset(edge: .top, spacing: 0) { if !Mac.on { top } }
+            .background(GlassBack(quiet: true))
+            .modifier(MacSearch(q: $q))
+            .toolbarVisibility(Mac.on ? .automatic : .hidden, for: .navigationBar)
             .navigationTitle("Library").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
@@ -296,23 +290,59 @@ struct LibraryView: View {
                 }
                 if Mac.on && tab == "books" && shelf.hasFolder { ToolbarItem(placement: .primaryAction) { sortMenu } }
                 ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        if shelf.hasFolder { Picker("View", selection: $list) { Label("Grid", systemImage: "square.grid.2x2").tag(false); Label("List", systemImage: "list.bullet").tag(true) }.pickerStyle(.inline) }
-                        if shelf.hasFolder { Button { Task { await shelf.scan() } } label: { Label("Look for new books", systemImage: "arrow.clockwise") } }
-                        Button { picking = true } label: { Label(shelf.hasFolder ? "Choose another folder" : "Choose your books folder", systemImage: "folder") }
-                    } label: { Image(systemName: shelf.scanning ? "hourglass" : "ellipsis.circle") }
+                    Menu { options } label: { Image(systemName: shelf.scanning ? "hourglass" : "ellipsis.circle") }
                 }
             }
             .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { r in if case .success(let u) = r { shelf.setFolder(u) } }
             .task { if shelf.hasFolder { await shelf.scan(); await BookIndex.shared.refresh() } }
             .onAppear { if let q = UserDefaults.standard.string(forKey: "openBook"), page == nil { page = shelf.byTitle.first { $0.title.hasPrefix(q) } } }      // a launch argument only, like openTab
             .navigationDestination(item: $page) { b in BookPage(book: b) { reading = $0 } }
-            .onChange(of: m.libHome) { page = nil; q = "" }
+            .onChange(of: m.libHome) { page = nil; q = ""; searching = false }
             .modifier(GettingBook())
             .sheet(item: $renaming) { r in RenameSheet(what: r).carry(m, p) }
             .fullScreenCover(item: $reading) { b in BookReader(book: b).carry(m, p) }
         }
-        .tint(p.accent)
+        .tint(Mac.on ? p.accent : p.ink)
+    }
+
+    @ViewBuilder private var options: some View {
+        if shelf.hasFolder {
+            if !Mac.on { Section(shelf.scanning ? "Looking for new books…" : "\(shelf.byTitle.count.formatted()) books") {} }
+            Picker("View", selection: $list) { Label("Grid", systemImage: "square.grid.2x2").tag(false); Label("List", systemImage: "list.bullet").tag(true) }.pickerStyle(.inline)
+            if !Mac.on && tab == "books" { sorts.pickerStyle(.inline) }
+            Button { Task { await shelf.scan() } } label: { Label("Look for new books", systemImage: "arrow.clockwise") }
+        }
+        Button { picking = true } label: { Label(shelf.hasFolder ? "Choose another folder" : "Choose your books folder", systemImage: "folder") }
+    }
+    /// The top of the phone and iPad page: the three parts by name, search, and everything else behind one button.
+    private var top: some View {
+        HStack(spacing: 10) {
+            if !shelf.hasFolder { name("Library", true); Spacer() }
+            else if searching {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 15, weight: .medium)).foregroundStyle(p.muted)
+                    TextField("", text: $q, prompt: Text("Title, author, words or a verse").foregroundStyle(p.muted)).font(.system(size: 16)).foregroundStyle(p.ink).focused($typing).submitLabel(.search).autocorrectionDisabled()
+                    if !q.isEmpty { Button { q = ""; typing = true } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(p.faint) }.buttonStyle(.plain).accessibilityLabel("Clear") }
+                }.padding(.horizontal, 14).frame(height: 42).background(Capsule().fill(p.ink.opacity(0.06)))
+                Button("Cancel") { typing = false; withAnimation(.snappy) { q = ""; searching = false } }.font(.system(size: 16)).foregroundStyle(p.ink).buttonStyle(.plain)
+            } else {
+                HStack(spacing: 14) {
+                    ForEach([("reading", "Reading"), ("books", "Books"), ("authors", "Authors")], id: \.0) { x in
+                        Button { withAnimation(.snappy) { tab = x.0 } } label: { name(x.1, tab == x.0) }.buttonStyle(.plain).accessibilityAddTraits(tab == x.0 ? .isSelected : [])
+                    }
+                }
+                Spacer(minLength: 6)
+                Button { withAnimation(.snappy) { searching = true }; typing = true } label: { round("magnifyingglass") }.buttonStyle(.plain).accessibilityLabel("Search")
+                Menu { options } label: { round("ellipsis") }.buttonStyle(.plain).accessibilityLabel("More")
+            }
+        }
+        .padding(.horizontal, edge).frame(height: 60).background(p.bg.ignoresSafeArea(edges: .top))
+    }
+    private func name(_ s: String, _ on: Bool) -> some View {
+        Text(s).font(.system(size: 19, weight: .bold)).foregroundStyle(on ? p.ink : p.faint).lineLimit(1).fixedSize().frame(height: 44).contentShape(Rectangle())
+    }
+    private func round(_ icon: String) -> some View {
+        Image(systemName: icon).font(.system(size: 17, weight: .semibold)).foregroundStyle(p.ink).frame(width: 42, height: 42).contentShape(Circle()).glass(p, Circle(), touch: true)
     }
 
     private var empty: some View {
@@ -364,14 +394,17 @@ struct LibraryView: View {
             if sort == "author" {
                 LazyVGrid(columns: columns, spacing: rows) {
                     ForEach(shelf.byAuthor, id: \.name) { g in
-                        Section { ForEach(g.books) { tile($0) } } header: { Text(g.name.isEmpty ? "Other books" : g.name).textCase(.uppercase).font(.system(size: Mac.on ? 16 : 13, weight: .semibold)).tracking(1).foregroundStyle(p.ink).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8).padding(.bottom, list ? 4 : 16 - rows) }
+                        Section { ForEach(g.books) { tile($0) } } header: { Text(g.name.isEmpty ? "Other books" : g.name).textCase(.uppercase).font(.system(size: Mac.on ? 16 : 13, weight: .semibold)).tracking(1).foregroundStyle(p.ink).frame(maxWidth: .infinity, alignment: .leading).padding(.top, list ? 22 : 8).padding(.bottom, list ? 6 : 16 - rows) }
                     }
-                }.padding(.horizontal, edge).padding(.vertical, 18).padding(.bottom, NavBar.room + 20)
+                }.padding(.horizontal, edge).padding(.vertical, list ? 2 : 18).padding(.bottom, NavBar.room + 20)
             } else { grid(sort == "recent" ? shelf.newest : shelf.byTitle) }
         }.id(sort)       // a new order starts from the top
     }
+    private var sorts: some View {
+        Picker("Sort by", selection: $sort) { Label("By title", systemImage: "textformat").tag("title"); Label("By author", systemImage: "person").tag("author"); Label("Recently added", systemImage: "clock").tag("recent") }
+    }
     private var sortMenu: some View {
-        Menu { Picker("Sort by", selection: $sort) { Label("Title", systemImage: "textformat").tag("title"); Label("Author", systemImage: "person").tag("author"); Label("Recently added", systemImage: "clock").tag("recent") } }
+        Menu { sorts }
             label: { Label(sort == "author" ? "Author" : sort == "recent" ? "Recent" : "Title", systemImage: "arrow.up.arrow.down").font(.system(size: 13.5, weight: .semibold)).fixedSize() }
             .accessibilityLabel("Sort books")
     }
@@ -398,8 +431,8 @@ struct LibraryView: View {
         List(shelf.byAuthor, id: \.name) { g in
             let a = g.name.isEmpty ? "Other books" : g.name
             NavigationLink { AuthorPage(name: g.name) { grid($0) } } label: {
-                HStack { Text(a).foregroundStyle(p.ink); Spacer(); Text("\(g.books.count)").foregroundStyle(p.muted) }
-            }.listRowBackground(p.pane)
+                HStack { Text(a).font(.system(size: 16)).foregroundStyle(p.ink); Spacer(); Text("\(g.books.count)").font(.system(size: 14).monospacedDigit()).foregroundStyle(p.muted) }.padding(.vertical, 6)
+            }.listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 4, leading: edge, bottom: 4, trailing: edge)).listRowSeparatorTint(p.line)
             .contextMenu { if let b = g.books.first, !b.author.isEmpty { Button { renaming = .author(b) } label: { Label("Rename author", systemImage: "pencil") } } }
         }
         .scrollContentBackground(.hidden).listStyle(.plain).navRoom()
@@ -407,15 +440,15 @@ struct LibraryView: View {
     // spacing like Apple Books: two across on a phone, more on a bigger screen, with plenty of room around each book
     private var two: Bool { across == .compact && down == .regular }
     private var gap: CGFloat { two ? 22 : Mac.on ? 34 : 25 }
-    private var edge: CGFloat { list ? 16 : two ? 20 : Mac.on ? 36 : 24 }
+    private var edge: CGFloat { two ? 24 : Mac.on ? 36 : 28 }
     private var rows: CGFloat { list ? 0 : Mac.on ? 40 : 28 }
     private var columns: [GridItem] { list ? [GridItem(.flexible())] : two ? Array(repeating: GridItem(.flexible(), spacing: gap, alignment: .top), count: 2) : [GridItem(.adaptive(minimum: Mac.on ? 210 : 158, maximum: Mac.on ? 280 : 220), spacing: gap, alignment: .top)] }
     private func grid(_ books: [Book]) -> some View {
-        LazyVGrid(columns: columns, spacing: rows) { ForEach(books) { tile($0) } }.padding(.horizontal, edge).padding(.vertical, 18).padding(.bottom, NavBar.room + 20)
+        LazyVGrid(columns: columns, spacing: rows) { ForEach(books) { tile($0) } }.padding(.horizontal, edge).padding(.vertical, list ? 2 : 18).padding(.bottom, NavBar.room + 20)
     }
     private func tile(_ b: Book) -> some View {
         Group {
-            if list { Button { page = b } label: { BookRow(book: b) }.buttonStyle(.plain).contextMenu { choices(b) } }
+            if list { BookRow(book: b, open: { page = b }) { choices(b) } }
             else { BookTile(book: b, open: { page = b }) { choices(b) } }
         }
     }
@@ -432,7 +465,7 @@ struct AuthorPage<G: View>: View {
     @Environment(\.palette) private var p
     let name: String; @ViewBuilder let grid: ([Book]) -> G
     var body: some View {
-        ScrollView { grid(Shelf.shared.byAuthor.first { $0.name == name }?.books ?? []) }.background(GlassBack()).navigationTitle(name.isEmpty ? "Other books" : name).navigationBarTitleDisplayMode(.inline)
+        ScrollView { grid(Shelf.shared.byAuthor.first { $0.name == name }?.books ?? []) }.background(GlassBack(quiet: true)).toolbarVisibility(.visible, for: .navigationBar).navigationTitle(name.isEmpty ? "Other books" : name).navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -455,8 +488,10 @@ struct BookCover: View {
         }
         .aspectRatio(whole ? img.map { $0.size.width / max(1, $0.size.height) } ?? 2 / 3 : 2 / 3, contentMode: .fit).frame(maxWidth: whole ? nil : .infinity)
         .clipShape(RoundedRectangle(cornerRadius: corner))
-        .task(id: book.id) { let b = book; 
-            if Shelf.shared.cachedCover(b) == nil, let i = await Shelf.shared.cover(b, model: m), !Task.isCancelled { got = (b.id, i) }
+        .onDisappear { got = nil }
+        .task(id: book.id) { let b = book
+            // held on to while it is on screen: the shared store is emptied when the phone runs low or you leave the app
+            if got?.id != b.id { if let i = Shelf.shared.cachedCover(b) { got = (b.id, i) } else if let i = await Shelf.shared.cover(b, model: m), !Task.isCancelled { got = (b.id, i) } }
             guard words, let i = got?.id == b.id ? got?.img : Shelf.shared.cachedCover(b) else { return }
             try? await Task.sleep(for: .milliseconds(400)); if Task.isCancelled { return }       // not for books flying past
             if let s = await Shelf.shared.sharper(b, than: i), !Task.isCancelled { got = (b.id, s) }
@@ -464,51 +499,77 @@ struct BookCover: View {
     }
 }
 
-/// A book as one line of the list.
-struct BookRow: View {
+/// Search in the window's own bar, on the Mac only.
+private struct MacSearch: ViewModifier { @Binding var q: String
+    func body(content: Content) -> some View { if Mac.on { content.searchable(text: $q, prompt: "Title, author, words or a verse") } else { content } } }
+
+/// A book as one line of the list: its cover standing in its own shape, and beside it the name, the author and how far you are (as in Apple Books).
+struct BookRow<Choices: View>: View {
     @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
-    let book: Book
+    let book: Book; let open: () -> Void; @ViewBuilder let choices: () -> Choices
     var body: some View {
-        let pct = m.rpos[Shelf.shared.last(book, m).key]?["pct"] as? Double
-        HStack(spacing: 12) {
-            BookCover(book: book, words: false).frame(width: 38, height: 57)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(book.title).font(.system(size: 15.5, weight: .medium)).foregroundStyle(p.ink).lineLimit(2).multilineTextAlignment(.leading)
-                if !book.author.isEmpty { Text(book.author).font(.system(size: 13)).foregroundStyle(p.muted).lineLimit(1) }
-            }
-            Spacer(minLength: 8)
-            if book.kind == "pdf" { Text("PDF").font(.system(size: 10, weight: .bold)).foregroundStyle(p.muted) }
-            if let pct, pct >= 0.01 { Text(pct > 0.995 ? "Finished" : "\(Int(pct * 100))%").font(.system(size: 13).monospacedDigit()).foregroundStyle(p.muted) }
+        Button(action: open) {
+            HStack(spacing: 14) {
+                StandingBook(book: book, corner: 2.5, small: true).frame(width: 52)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(book.title).font(.system(size: 15)).foregroundStyle(p.ink).lineLimit(2).multilineTextAlignment(.leading)
+                    Group {
+                        if !book.author.isEmpty { Text(book.author).font(.system(size: 13)).lineLimit(1) }
+                        BookState(book: book, size: 13)
+                    }.foregroundStyle(p.muted).padding(.trailing, 64)
+                }
+                Spacer(minLength: 0)
+            }.padding(.vertical, 13).contentShape(Rectangle())
         }
-        .padding(.vertical, 8).contentShape(Rectangle())
-        .overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 0.5).padding(.leading, 50) }
+        .buttonStyle(.plain).contextMenu { choices() }
+        .overlay(alignment: .bottomTrailing) { BookButtons(book: book, size: 16, choices: choices).padding(.bottom, 10) }
+        .overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 0.7) }
     }
 }
 
 /// A big cover and, under it, only how far you are, a cloud if it isn't on this device, and the menu (as in Apple Books).
 struct BookTile<Choices: View>: View {
-    @Environment(AppModel.self) private var m
     @Environment(\.palette) private var p
     let book: Book; let open: () -> Void; @ViewBuilder let choices: () -> Choices
-    @State private var away = false
-    @State private var getting = false
     var body: some View {
-        let shelf = Shelf.shared, pct = m.rpos[shelf.last(book, m).key]?["pct"] as? Double, size: CGFloat = Mac.on ? 15 : 12.5
+        let size: CGFloat = Mac.on ? 15 : 12.5
         VStack(spacing: Mac.on ? 8 : 5) {
             Button(action: open) { StandingBook(book: book, corner: Mac.on ? 4 : 3) }.buttonStyle(.plain).contextMenu { choices() }
                 .accessibilityLabel(book.author.isEmpty ? book.title : "\(book.title), \(book.author)")
-            HStack(spacing: 0) {
-                if let pct { Text(pct > 0.995 ? "Finished" : "\(max(1, Int(pct * 100)))%").monospacedDigit() }
-                else if shelf.isNew(book) { Text("NEW").font(.system(size: size - 1.5, weight: .bold)).foregroundStyle(.white).padding(.horizontal, 7).padding(.vertical, 2).background(Capsule().fill(p.accent)) }
-                Spacer(minLength: 4)
-                if getting { ProgressView().controlSize(.mini).frame(width: 30, height: 30) }
-                else if away { Button(action: get) { Image(systemName: "icloud").frame(width: 30, height: 30).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel("Download") }
-                Menu { choices() } label: { Image(systemName: "ellipsis").font(.system(size: size + 3, weight: .semibold)).frame(width: 34, height: 30, alignment: .trailing).contentShape(Rectangle()) }
-                    .buttonStyle(.plain).accessibilityLabel("More")
-            }
-            .font(.system(size: size + 0.5)).foregroundStyle(p.muted).frame(height: 30)
+            HStack(spacing: 0) { BookState(book: book, size: size + 0.5); Spacer(minLength: 4); BookButtons(book: book, size: size + 3, choices: choices) }
+                .foregroundStyle(p.muted).frame(height: 30)
         }
+    }
+}
+
+/// How far you are in a book, or that it is new.
+private struct BookState: View {
+    @Environment(AppModel.self) private var m
+    @Environment(\.palette) private var p
+    let book: Book; let size: CGFloat
+    var body: some View {
+        let shelf = Shelf.shared
+        if let pct = m.rpos[shelf.last(book, m).key]?["pct"] as? Double { Text(pct > 0.995 ? "Finished" : "\(max(1, Int(pct * 100)))%").font(.system(size: size).monospacedDigit()) }
+        else if shelf.isNew(book) { Text("NEW").font(.system(size: size - 2, weight: .bold)).foregroundStyle(p.bg).padding(.horizontal, 7).padding(.vertical, 2).background(Capsule().fill(p.ink)) }
+    }
+}
+/// The cloud, if the book isn't on this device, and the menu.
+private struct BookButtons<Choices: View>: View {
+    @Environment(AppModel.self) private var m
+    @Environment(\.palette) private var p
+    let book: Book; let size: CGFloat; @ViewBuilder let choices: () -> Choices
+    @State private var away = false
+    @State private var getting = false
+    var body: some View {
+        let shelf = Shelf.shared
+        HStack(spacing: 0) {
+            if getting { ProgressView().controlSize(.mini).frame(width: 30, height: 30) }
+            else if away { Button(action: get) { Image(systemName: "icloud").font(.system(size: size - 1)).frame(width: 30, height: 30).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel("Download") }
+            Menu { choices() } label: { Image(systemName: "ellipsis").font(.system(size: size, weight: .semibold)).frame(width: 34, height: 30, alignment: .trailing).contentShape(Rectangle()) }
+                .buttonStyle(.plain).accessibilityLabel("More")
+        }
+        .foregroundStyle(p.muted)
         .task(id: book.id) { away = false; for c in shelf.copies(book) { if await shelf.isHere(c) { return } }; if !Task.isCancelled { away = true } }
     }
     private func get() {

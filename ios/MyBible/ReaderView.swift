@@ -549,7 +549,7 @@ struct VerseRow: View, Equatable {
         (selected ? v.bare : v.text)
             .font(Fonts.font(m.font, m.fontSize)).foregroundStyle(p.ink)
             .lineSpacing(Fonts.lineSpacing(m.spacing, m.fontSize))
-            .textRenderer(WordRenderer(box: box, whole: mark.flatMap { Highlights.of($0.color)?.fill(p) }, fills: fills, sel: sel, selColor: p.accent.opacity(0.28), dots: selected ? p.ink.opacity(0.6) : nil))
+            .textRenderer(WordRenderer(box: box, whole: mark.flatMap { Highlights.of($0.color)?.fill(p) }, fills: fills, sel: sel, selColor: p.accent.opacity(0.28), dots: selected ? p.ink.opacity(0.6) : nil)).id(p.ink)      // drawn afresh in a new theme: words kept from the old one stayed its colour
             .gesture(WordPress(action: onPress))
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("chapter")) } action: { map.place(n, box, $0) }
             .onAppear { map.back(n, box) }.onDisappear { map.remove(n, box) }

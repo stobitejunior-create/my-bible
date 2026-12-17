@@ -7,15 +7,15 @@ import PDFKit
 /// A cover facing you in its own shape, standing on the same line as its neighbours, with a soft shadow (as in Apple Books).
 struct StandingBook: View {
     @Environment(\.palette) private var p
-    let book: Book; var corner: CGFloat = 4
+    let book: Book; var corner: CGFloat = 4; var small = false
     var body: some View {
         Color.clear.aspectRatio(0.645, contentMode: .fit)
             .overlay(alignment: .bottom) {
-                BookCover(book: book, words: true, corner: corner, whole: true)
+                BookCover(book: book, words: !small, corner: corner, whole: true)
                     .overlay { Spine().clipShape(RoundedRectangle(cornerRadius: corner)).allowsHitTesting(false) }
                     .background {
                         RoundedRectangle(cornerRadius: corner).fill(.black).padding(1)
-                            .shadow(color: .black.opacity(p.dark ? 0.4 : 0.16), radius: 2, y: 1).shadow(color: .black.opacity(p.dark ? 0.5 : 0.26), radius: 11, y: 8)
+                            .shadow(color: .black.opacity(p.dark ? 0.4 : 0.16), radius: 2, y: 1).shadow(color: .black.opacity(p.dark ? 0.5 : small ? 0.2 : 0.26), radius: small ? 4 : 11, y: small ? 3 : 8)
                     }
             }
             .contentShape(Rectangle())
@@ -106,7 +106,7 @@ struct BookPage: View {
                 if wide, !others.isEmpty { side.frame(width: 168).padding(.top, 1) }       // the 1 keeps it below the buttons at the top
             }
         }
-        .background(GlassBack())
+        .background(GlassBack(quiet: true)).toolbarVisibility(.visible, for: .navigationBar)
         .keys { k in
             guard m.tab == .library, let i = shelf.firstIndex(of: here) else { return false }
             switch k { case .esc: dismiss(); case .right, .down: if i + 1 < shelf.count { withAnimation(.snappy) { book = shelf[i + 1] } }; case .left, .up: if i > 0 { withAnimation(.snappy) { book = shelf[i - 1] } }; default: return false }

@@ -163,7 +163,7 @@ private final class BookWeb: WKWebView {
 }
 
 /// One chapter, in pages.
-final class ChapterView: UIView, WKNavigationDelegate, UIScrollViewDelegate {
+final class ChapterView: UIView, WKNavigationDelegate, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     let i: Int; unowned let deck: DeckView
     private(set) var pages = 1, ready = false
     private let web: WKWebView
@@ -194,7 +194,22 @@ final class ChapterView: UIView, WKNavigationDelegate, UIScrollViewDelegate {
         s.contentInsetAdjustmentBehavior = .never; s.delegate = self; s.scrollsToTop = false; s.pinchGestureRecognizer?.isEnabled = false
         if #available(iOS 26.0, *) { s.topEdgeEffect.isHidden = true; s.bottomEdgeEffect.isHidden = true }
         addSubview(web)
+        let t = UITapGestureRecognizer(target: self, action: #selector(tapped)); t.delegate = self; t.cancelsTouchesInView = false; web.addGestureRecognizer(t)
     }
+    /// Taps are heard here and not by the page: on an iPhone or iPad a page is only told about taps on links and buttons, not on plain words.
+    @objc private func tapped(_ g: UITapGestureRecognizer) { tap(g.location(in: web)) }
+    func tap(_ q: CGPoint) {
+        let w = max(1, web.bounds.width)
+        run("return window.__b ? __b.tap(\(q.x),\(q.y)) : {}") { [weak self] r in
+            guard let self else { return }
+            let d = r as? [String: Any] ?? [:]
+            if d["link"] != nil { return }
+            if d["had"] != nil { deck.unselect(); deck.deck.clear() } else if d["hit"] != nil { heard(d) } else { deck.tap(q.x / w) }       // also when the page can't answer, so you can always get out
+        }
+    }
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith o: UIGestureRecognizer) -> Bool { true }
+    /// A touch that stops the page while it is rolling is not a tap.
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive t: UITouch) -> Bool { !(tall && web.scrollView.isDecelerating) }
     required init?(coder: NSCoder) { nil }
     override func layoutSubviews() { super.layoutSubviews(); web.frame = bounds }
     func close() { web.stopLoading(); web.configuration.userContentController.removeAllScriptMessageHandlers(); removeFromSuperview() }
@@ -297,7 +312,6 @@ final class ChapterView: UIView, WKNavigationDelegate, UIScrollViewDelegate {
         guard deck.deck.i == i else { return }
         if let a = d["y0"] as? Double, let b = d["y1"] as? Double { deck.deck.see(a, b) }
         if let t = d["copy"] as? String { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [deck] in deck.deck.copy(t) } }
-        if let x = d["tap"] as? Double { deck.tap(x) }
         if let h = d["hit"] as? String { deck.deck.sel = nil; deck.deck.hit = h }
         if let q = d["q"] as? String, let s = d["s"] as? Int, let e = d["e"] as? Int { let n = q.isEmpty ? nil : BookSel(i: i, s: s, e: e, q: q); if n != nil { deck.deck.hit = nil }; if deck.deck.sel != n { deck.deck.sel = n } }
     }
@@ -364,6 +378,12 @@ final class ChapterView: UIView, WKNavigationDelegate, UIScrollViewDelegate {
           for(var c in by){ CSS.highlights.set('c-'+c,new (Function.prototype.bind.apply(Highlight,[null].concat(by[c])))()); }
           if(noted.length) CSS.highlights.set('noted',new (Function.prototype.bind.apply(Highlight,[null].concat(noted)))());
         },
+        tap:function(x,y){
+          var t=document.elementFromPoint(x,y); if(t&&t.closest&&t.closest('a[href]')) return {link:1};
+          if(had||picked()){ had=false; return {had:1}; }
+          for(var k=marks.length-1;k>=0;k--){ var a=marks[k].x.getClientRects(); for(var j=0;j<a.length;j++) if(x>=a[j].left-3&&x<=a[j].right+3&&y>=a[j].top-4&&y<=a[j].bottom+4){ var z=tall(marks[k].x); return {hit:marks[k].id,y0:z[0],y1:z[1]}; } }
+          return {};
+        },
         info:function(){ return {w:innerWidth,h:innerHeight,sw:r.scrollWidth,sh:r.scrollHeight,x:scrollX,marks:marks.length,total:nodes().total}; }
       };
       function tall(x){ var a=x.getClientRects(), t=1e9, b=0; for(var k=0;k<a.length;k++) if(a[k].width&&a[k].right>0&&a[k].left<innerWidth){ t=Math.min(t,a[k].top); b=Math.max(b,a[k].bottom); } return [t/innerHeight,b/innerHeight]; }
@@ -371,12 +391,6 @@ final class ChapterView: UIView, WKNavigationDelegate, UIScrollViewDelegate {
       document.addEventListener('copy',function(e){ var x=picked(); if(x){ e.preventDefault(); post({copy:x.q}); } });
       var tm; document.addEventListener('selectionchange',function(){ clearTimeout(tm); tm=setTimeout(function(){ post(picked()||{q:'',s:0,e:0}); },220); });
       addEventListener('pointerdown',function(){ had=!!picked(); },true); addEventListener('touchstart',function(){ had=!!picked(); },{capture:true,passive:true});
-      addEventListener('click',function(e){
-        if(e.target.closest&&e.target.closest('a[href]')) return;
-        if(had||picked()){ had=false; return; }
-        for(var k=marks.length-1;k>=0;k--){ var a=marks[k].x.getClientRects(); for(var j=0;j<a.length;j++) if(e.clientX>=a[j].left-3&&e.clientX<=a[j].right+3&&e.clientY>=a[j].top-4&&e.clientY<=a[j].bottom+4) { var y=tall(marks[k].x); return post({hit:marks[k].id,y0:y[0],y1:y[1]}); } }
-        post({tap:e.clientX/innerWidth});
-      });
       return B;
     })();
 

@@ -142,6 +142,7 @@ struct MenuSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                Section { row("Reading schedules", "calendar", "\(m.plans.filter { !$0.done }.count)") { go(.plans) } }
                 Section {
                     row("Highlights and notes", "highlighter", "\(m.marks.count)") { go(.marks) }
                     row("Bookmarks", "bookmark", "\(m.bookmarks.count)") { go(.bookmarks) }

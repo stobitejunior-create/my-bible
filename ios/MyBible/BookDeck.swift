@@ -260,13 +260,33 @@ final class ChapterView: UIView, WKNavigationDelegate, UIScrollViewDelegate, UIG
     private func landed(_ r: Any?) {
         want = nil
         guard let d = r as? [String: Any], let n = d["n"] as? Int, let p = d["p"] as? Int else { ready = true; web.alpha = 1; return }
-        pages = max(1, n); web.scrollView.contentOffset = tall ? CGPoint(x: 0, y: d["y"] as? Double ?? 0) : CGPoint(x: CGFloat(min(pages - 1, max(0, p))) * bounds.width, y: 0)
-        let first = !ready; ready = true
-        if first { UIView.animate(withDuration: 0.15) { self.web.alpha = 1 } }
-        if deck.deck.i == i { deck.settle(); deck.moved() }
+        pages = max(1, n); let s = web.scrollView, to = tall ? CGPoint(x: 0, y: d["y"] as? Double ?? 0) : CGPoint(x: CGFloat(min(pages - 1, max(0, p))) * bounds.width, y: 0), size = bounds.size
+        s.contentOffset = to
+        // The page can still be shorter than it is going to be, and then it goes back to the start: hold on until it has stayed put.
+        arriving?.cancel(); arriving = Task { [weak self] in
+            var good = 0
+            for _ in 0..<80 {
+                guard let self, !Task.isCancelled, bounds.size == size, !s.isTracking else { break }
+                let there = abs(s.contentOffset.x - to.x) < 2 && abs(s.contentOffset.y - to.y) < 2, room = tall ? s.contentSize.height + 2 >= min(to.y + bounds.height, to.y + 1) : s.contentSize.width + 2 >= to.x + bounds.width
+                if there && room { good += 1; if good > 2 { break } } else { good = 0; s.contentOffset = to }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            guard let self, !Task.isCancelled else { return }
+            let first = !ready; ready = true
+            if first { UIView.animate(withDuration: 0.15) { self.web.alpha = 1 } }
+            if deck.deck.i == i { deck.settle(); deck.moved() }
+        }
     }
+    private var arriving: Task<Void, Never>?
     /// Remember which character the page starts with.
-    func letter() { run("return __b.first()") { [weak self] r in if let self, let n = r as? Int { at = n; if deck.deck.i == i, deck.deck.letter != n { deck.deck.letter = n; deck.moved() } } } }
+    func letter(_ tries: Int = 12) {
+        let s = web.scrollView, x = s.contentOffset.x, y = s.contentOffset.y
+        run("return Math.abs(scrollX-\(x))<3 && Math.abs(scrollY-\(y))<3 || \(tries)<1 ? __b.first() : -1") { [weak self] r in
+            guard let self, let n = r as? Int else { return }
+            if n < 0 { Task { [weak self] in try? await Task.sleep(for: .milliseconds(50)); self?.letter(tries - 1) }; return }       // the page hasn't heard yet that it was moved
+            at = n; if deck.deck.i == i, deck.deck.letter != n { deck.deck.letter = n; deck.moved() }
+        }
+    }
     func paint() { if loaded { run("__b.paint(\(painted))") } }
     private var painted: String { Self.js(deck.marks.filter { $0.i == i }.map { ["id": $0.id, "s": $0.s, "e": $0.e, "q": $0.q, "c": $0.color, "n": $0.note.isEmpty ? 0 : 1] as [String: Any] }) }
 

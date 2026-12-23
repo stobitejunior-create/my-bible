@@ -130,8 +130,9 @@ struct UpDown: UIGestureRecognizerRepresentable {
 struct HighlightBar: View {
     @Environment(AppModel.self) private var m
     let verses: [Int]; let close: () -> Void
-    let more: (Int) -> Void, note: (Int) -> Void, image: (String, String) -> Void, listen: (Int) -> Void, copied: () -> Void
+    let more: (Int) -> Void, note: (Int) -> Void, image: (String, String) -> Void, listen: (Int) -> Void, copied: () -> Void, stopped: (Sched, Int) -> Void
     var body: some View {
+        let plans = m.plansHere(m.book, m.chapter), last = verses.last ?? 1
         let b = m.book, c = m.chapter
         let colors = Set(verses.map { m.mark(b, c, $0)?.color ?? "" })
         let saved = verses.allSatisfy { m.isBookmarked(b, c + 1, $0) }
@@ -139,6 +140,9 @@ struct HighlightBar: View {
         PickPanel(current: colors.count == 1 ? colors.first! : "", anyColor: colors.contains { !$0.isEmpty },
                   color: { id in for v in verses { m.setMark(b, c + 1, v, color: id) } },
                   hint: Mac.on ? "More" : "Swipe up for more", up: { if let v = verses.first { more(v) } }, close: close) {
+            // the last verse you read, for a reading schedule
+            if plans.count == 1 || plans.first.map({ $0.id == m.planOn }) == true { Button { stopped(plans[0], last) } label: { PickTile(name: "Stopped here", icon: "flag") } }
+            else if !plans.isEmpty { Menu { ForEach(plans) { s in Button(s.called) { stopped(s, last) } } } label: { PickTile(name: "Stopped here", icon: "flag") } }
             Button { for v in verses where m.isBookmarked(b, c + 1, v) == saved { m.toggleBookmark(b, c + 1, v) }; UIImpactFeedbackGenerator(style: .light).impactOccurred() } label: { PickTile(name: saved ? "Saved" : "Save", icon: saved ? "bookmark.fill" : "bookmark") }
             Button { if let v = noted ?? verses.first { note(v) } } label: { PickTile(name: noted == nil ? "Note" : "My note", icon: "note.text") }
             Button { passage.copy(); copied() } label: { PickTile(name: "Copy", icon: "square.on.square") }

@@ -49,16 +49,19 @@ struct BookList: Identifiable, Equatable {
 /// Every collection of your own, and what was put in each by hand. Worked out once for each change.
 struct Lists {
     var own: [BookList] = [], inside: [String: [(key: String, file: String, t: Double)]] = [:]
+    var plans: [Sched] = []       // reading schedules (Schedule.swift), the one read last first
     var ends: [(key: String, file: String, on: Bool, t: Double)] = []       // marked as finished or not finished by hand
     init(_ r: [String: [String: Any]]) {
         for (k, d) in r {
             if k.hasPrefix("list:") { if let l = BookList(String(k.dropFirst(5)), d) { own.append(l) } }
+            else if k.hasPrefix("plan:") { let id = String(k.dropFirst(5)), p = r["planat:" + id]; if let s = Sched(id, d, p?["gone"] as? Bool == true ? nil : p) { plans.append(s) } }
             else if k.hasPrefix("in:finished:") { ends.append((String(k.dropFirst(12)), d["fn"] as? String ?? "", d["on"] as? Bool ?? false, ShepDoc.num(d["t"]))) }
             else if k.hasPrefix("in:"), d["on"] as? Bool == true {
                 let p = k.split(separator: ":", maxSplits: 2).map(String.init); if p.count == 3 { inside[p[1], default: []].append((p[2], d["fn"] as? String ?? "", ShepDoc.num(d["t"]))) }
             }
         }
         own.sort { ($0.order, $0.id) < ($1.order, $1.id) }
+        plans.sort { (max($0.at.t, $0.made), $0.id) > (max($1.at.t, $1.made), $1.id) }
     }
 }
 
@@ -66,7 +69,7 @@ extension AppModel {
     func list(_ id: String) -> BookList? { BookList.ready.first { $0.id == id } ?? lists.own.first { $0.id == id } }
     /// The ones you fill by hand.
     var handLists: [BookList] { [BookList.ready[0]] + lists.own.filter { !$0.smart } }
-    private func note(_ k: String, _ d: [String: Any]) { var d = d; d["t"] = now; rpos[k] = d; put("r-" + k, d); persist() }
+    func note(_ k: String, _ d: [String: Any]) { var d = d; d["t"] = now; rpos[k] = d; put("r-" + k, d); persist() }
     func save(_ l: BookList) { note("list:" + l.id, l.dict) }
     func drop(_ l: BookList) { note("list:" + l.id, ["gone": true]) }
     func order(_ l: [BookList]) { for (i, x) in l.enumerated() where x.order != Double(i) { var x = x; x.order = Double(i); save(x) } }

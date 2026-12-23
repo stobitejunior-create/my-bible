@@ -35,10 +35,14 @@ struct ReaderView: View {
     @State private var pull = Pull()
     @State private var flash: Int? = nil
     @State private var scrollTo: Int? = nil
+    @State private var high = false                  // the verse to go to belongs at the top of the page, not the middle
+    @State private var landed: CGFloat? = nil        // where the page came to rest; until you scroll from there, your place stays as it was
+    @State private var since = Date()                // when this chapter came up
+    @State private var noting: Task<Void, Never>?
     @State private var said: String? = nil           // a few words shown for a moment after a change
     @State private var sayTask: Task<Void, Never>?
 
-    enum Sheet: Identifiable { case verse(Int), note(Int), books, versions, settings, search, menu, marks, bookmarks, history, sync, strongs(String, String), image(String, String), icloud, slides
+    enum Sheet: Identifiable { case verse(Int), note(Int), books, versions, settings, search, menu, marks, bookmarks, history, plans, sync, strongs(String, String), image(String, String), icloud, slides
         var id: String { "\(self)" } }
 
     var body: some View {
@@ -90,6 +94,12 @@ struct ReaderView: View {
         .persistentSystemOverlays(m.fullScreen && m.tab == .bible ? .hidden : .automatic)
         .onChange(of: hideNav, initial: true) { _, h in withAnimation(.snappy(duration: 0.25)) { m.navHidden = h } }
         .onChange(of: m.jump) { _, j in if let j { m.jump = nil; open(j.b, j.c, verse: j.v > 0 ? j.v : nil) } }
+        .onChange(of: m.planGo, initial: true) { _, a in if let a { m.planGo = nil; resume(a) } }
+        .onAppear {       // the app was closed while reading for a schedule: back to the same verse
+            if m.jump == nil, !m.planFollow, let s = m.planNow, !s.done, s.at.i == Sched.abs(m.book, m.chapter) { m.planFollow = true; m.planMine = s.at; m.planGo = s.at }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in noteNow() }
+        .onChange(of: m.tab) { was, _ in if was == .bible { noteNow() } }
         .onChange(of: m.tab) { _, t in if t == .bible { barHidden = false } else { selected = []; wordMenu = nil; wordSel = nil } }
         .onChange(of: m.fontSize) { wordMenu = nil; wordSel = nil }
         .onChange(of: m.paragraphs) { wordMenu = nil; wordSel = nil; selected = [] }
@@ -98,7 +108,7 @@ struct ReaderView: View {
             guard let a else { return }; m.ask = nil
             switch a { case .search: sheet = .search; case .books: sheet = .books; case .versions: sheet = .versions; case .settings: sheet = .settings
             case .next: if sheet == nil { turn(1) }; case .back: if sheet == nil { turn(-1) }; case .listen: if speaker.on { speaker.stop() } else { auto.stop(); listen() }
-            case .marks: sheet = .marks; case .bookmarks: sheet = .bookmarks; case .history: sheet = .history; case .god: toggleGod(at: topVerse) }
+            case .marks: sheet = .marks; case .bookmarks: sheet = .bookmarks; case .history: sheet = .history; case .plans: sheet = .plans; case .god: toggleGod(at: topVerse) }
         }
         .onChange(of: !selected.isEmpty || picking || sheet != nil || m.tab != .bible, initial: true) { _, h in auto.hold = h }
         .onChange(of: dragging) { _, d in holding = d; if !d { grab = nil; pressedAt = Date() } }
@@ -147,12 +157,14 @@ struct ReaderView: View {
             }
         } else if !selected.isEmpty {
             HighlightBar(verses: selected.sorted(), close: { selected = [] }, more: { v in sheet = .verse(v); selected = [] }, note: { v in sheet = .note(v); selected = [] },
-                         image: { t, r in sheet = .image(t, r); selected = [] }, listen: { v in selected = []; auto.stop(); listen(from: v) }, copied: { selected = []; copied() })
+                         image: { t, r in sheet = .image(t, r); selected = [] }, listen: { v in selected = []; auto.stop(); listen(from: v) }, copied: { selected = []; copied() }, stopped: { s, v in selected = []; stopped(s, after: v) })
                 .transition(rise)
         } else if speaker.on {
             ListenBar(speaker: speaker).padding(.bottom, hideNav ? 0 : NavBar.room).transition(.move(edge: .bottom).combined(with: .opacity))
         } else if auto.on {
             AutoBar(auto: auto).padding(.bottom, hideNav ? 0 : NavBar.room).transition(.move(edge: .bottom).combined(with: .opacity))
+        } else if let s = m.planNow, !hideNav {
+            PlanStrip(s: s, list: { noteNow(); sheet = .plans }) { stopHere() }.padding(.bottom, Mac.on ? 0 : NavBar.room).transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
     private var rise: AnyTransition { .offset(y: 190).combined(with: .opacity) }
@@ -355,7 +367,7 @@ struct ReaderView: View {
             .scrollDisabled(holding)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in if x == here { onScroll(y) } }
             .onAppear { if x == here, let v = scrollTo { proxy.scrollTo(row(v), anchor: .center); flashVerse(v); scrollTo = nil } }
-            .onChange(of: scrollTo) { _, v in if x == here, let v { withAnimation { proxy.scrollTo(row(v), anchor: .center) }; flashVerse(v); scrollTo = nil } }
+            .onChange(of: scrollTo) { _, v in if x == here, let v { withAnimation { proxy.scrollTo(row(v), anchor: high ? UnitPoint(x: 0.5, y: 0.1) : .center) }; high = false; flashVerse(v); scrollTo = nil } }
             .onChange(of: speaker.verse) { _, v in if x == here, let v { withAnimation(.easeInOut(duration: 0.5)) { proxy.scrollTo(row(v), anchor: UnitPoint(x: 0.5, y: 0.35)) } } }
         }
     }
@@ -394,9 +406,9 @@ struct ReaderView: View {
         if let near { Task { @MainActor in try? await Task.sleep(for: .milliseconds(60)); scrollTo = near } }
     }
     private func copied() { UINotificationFeedbackGenerator().notificationOccurred(.success); say("Copied") }
-    private func say(_ s: String) {
+    private func say(_ s: String, _ secs: Double = 1.4) {
         sayTask?.cancel(); withAnimation(.snappy) { said = s }
-        sayTask = Task { @MainActor in try? await Task.sleep(for: .seconds(1.4)); if !Task.isCancelled { withAnimation(.easeOut(duration: 0.4)) { said = nil } } }
+        sayTask = Task { @MainActor in try? await Task.sleep(for: .seconds(secs)); if !Task.isCancelled { withAnimation(.easeOut(duration: 0.4)) { said = nil } } }
     }
     /// The chapter as paragraphs.
     private func flow(_ l: [PageVerse]) -> [[PageVerse]] {
@@ -445,6 +457,7 @@ struct ReaderView: View {
 
     // MARK: moving
     private func onScroll(_ y: CGFloat) {
+        if m.planFollow { noteSoon() }
         let d = y - lastY
         if y < -40 { peekExit() }      // pulled down at the top: the way out of full screen
         if y < 60 { if barHidden { barHidden = false }; lastY = y; return }
@@ -476,17 +489,67 @@ struct ReaderView: View {
         if !near.contains(here) { near.append(here) }
         var t = Transaction(); t.disablesAnimations = true
         withTransaction(t) { selected = []; m.go(x.b, x.c); pull.x += CGFloat(d) * wide }      // the same picture, counted from the new page
-        took(top: top); pull.release(speed)
+        took(top: top); pull.release(speed); planTurned(d)
         if barHidden { Task { @MainActor in barHidden = false } }
     }
-    func open(_ b: Int, _ c: Int, verse: Int? = nil) {
+    func open(_ b: Int, _ c: Int, verse: Int? = nil, plan: Bool = false) {
+        if !plan { noteNow() }
         sheet = nil; selected = []; m.tab = .bible
         if speaker.on { speaker.stop() }
         auto.stop()
         near = []; cut = [:]
+        noting?.cancel(); if !plan { m.planFollow = false }      // gone to look at something: the schedule keeps its place
         withAnimation(.easeOut(duration: 0.2)) { m.go(b, c) }
         took(top: false)
         if let verse { Task { try? await Task.sleep(for: .milliseconds(450)); scrollTo = verse } }
+    }
+
+    // MARK: the reading schedule
+    /// Open where you stopped, with that verse at the top.
+    private func resume(_ a: Sched.At) {
+        let x = Sched.bc(a.i); high = a.v > 1; landed = nil
+        open(x.b, x.c, verse: a.v > 1 ? a.v : nil, plan: true); m.planFollow = true; settle(1.4)
+        if a.v <= 1 { took(top: true) }
+    }
+    private func settle(_ secs: Double) {
+        since = Date(); landed = nil; noting?.cancel()
+        noting = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(secs)); if Task.isCancelled { return }
+            landed = pager.view?.contentOffset.y ?? 0
+            try? await Task.sleep(for: .seconds(6)); if !Task.isCancelled { noteNow() }        // a chapter that fits on the screen is read without scrolling
+        }
+    }
+    private func planTurned(_ d: Int) {
+        guard m.planFollow, let s = m.planNow, m.planFollowed else { return }
+        let i = Sched.abs(m.book, m.chapter)
+        if i < s.a { m.planFollow = false; return }
+        tell(m.reached(s.id, Sched.At(i: i, v: topVerse ?? 1))); settle(0.8)      // a page you come back to is where you left it
+    }
+    private func noteSoon() {
+        guard landed != nil else { return }
+        noting?.cancel(); noting = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1)); if Task.isCancelled { return }; noteNow()
+            try? await Task.sleep(for: .seconds(6)); if !Task.isCancelled { noteNow() }
+        }
+    }
+    /// Your place: the verse at the top of the page, or the next chapter once the last verse has been on the screen for a few seconds.
+    private func noteNow() {
+        guard m.tab == .bible || noting != nil, let y0 = landed, m.planFollowed, let s = m.planNow, let v = pager.view else { return }
+        let i = Sched.abs(m.book, m.chapter); guard i >= s.a, i < s.z else { return }
+        let n = Bible.chapter(m.version, m.book, m.chapter).count, foot = v.contentOffset.y + v.bounds.height - v.adjustedContentInset.bottom
+        if let r = map.bounds(n), r.maxY + 14 < foot, Date().timeIntervalSince(since) > 6 { tell(m.reached(s.id, Sched.At(i: i + 1))) }
+        else if abs(v.contentOffset.y - y0) > 40 { tell(m.reached(s.id, Sched.At(i: i, v: topVerse ?? 1))) }
+    }
+    private func tell(_ s: String?) { if let s { UINotificationFeedbackGenerator().notificationOccurred(.success); say(s, 2.6) }; if m.planNow?.done == true { withAnimation(.snappy) { m.planOn = nil } } }
+    private func stopHere() {
+        noteNow(); guard let s = m.planNow else { return }
+        noting?.cancel(); withAnimation(.snappy) { m.planOn = nil; m.planFollow = false }; say("Next time: \(s.say(s.at))", 2.6)
+    }
+    /// You picked the last verse you read.
+    private func stopped(_ s: Sched, after v: Int) {
+        noting?.cancel(); let x = m.reached(s.id, Sched.after(Sched.abs(m.book, m.chapter), v))
+        withAnimation(.snappy) { m.planOn = nil; m.planFollow = false }
+        UINotificationFeedbackGenerator().notificationOccurred(.success); say(x ?? "Next time: \(m.plan(s.id).map { $0.say($0.at) } ?? "")", 2.6)
     }
 
     // MARK: sheets
@@ -504,6 +567,7 @@ struct ReaderView: View {
         case .bookmarks: SpotsView(title: "Bookmarks", bookmarks: true) { b, c, v in open(b, c, verse: v) }
         case .history: SpotsView(title: "History", bookmarks: false) { b, c, v in open(b, c, verse: v) }
         case .sync: SyncView()
+        case .plans: PlansView()
         case .icloud: CloudView()
         case .strongs(let w, let id): StrongsView(word: w, id: id, highlight: wordMenu == nil ? nil : highlightHeld) { b, c, v in open(b, c, verse: v) }.presentationDetents(UIDevice.current.userInterfaceIdiom == .phone ? [.fraction(0.7), .large] : [.large])
         case .image(let t, let r): VerseImageSheet(text: t, ref: r)

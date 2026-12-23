@@ -87,6 +87,7 @@ struct BookPage: View {
     @State private var about: BookAbout? = nil
     @State private var failed = false
     @State private var making: Making?
+    @State private var planning: Sched?
     @State private var more = false
     @State private var away = false        // still in iCloud
     private var copies: [Book] { Shelf.shared.copies(book) }
@@ -114,6 +115,7 @@ struct BookPage: View {
             return true
         }
         .navigationTitle("").navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $planning) { PlanForm(s: $0, book: Shelf.shared.last(book, m)).carry(m, p) }
         .sheet(item: $making) { ListForm(making: $0) { _ in }.carry(m, p) }
         .toolbar { ToolbarItem(placement: .primaryAction) { Menu { ListChoices(book: book) { making = $0 } } label: { Image(systemName: "rectangle.stack.badge.plus") }.accessibilityLabel("Add to collection") }
             ToolbarItem(placement: .primaryAction) { 
@@ -148,6 +150,11 @@ struct BookPage: View {
                     Label(done ? "Finished" : "Mark as finished", systemImage: done ? "checkmark.circle.fill" : "circle").lineLimit(1).fixedSize()
                         .font(.system(size: 14, weight: .medium)).foregroundStyle(done ? p.ink : p.muted).padding(.horizontal, 14).frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel(done ? "Finished. Mark as not finished" : "Mark as finished")
+                let plan = m.plans.first { s in !s.bible && !s.done && l.contains { $0.key == s.key } }
+                Button { if let plan { m.openPlan(plan) } else { planning = Sched.fresh(bible: false) } } label: {
+                    Label(plan.map { "Continue schedule" + ($0.today().map { " · " + $0.replacingOccurrences(of: "Today: ", with: "") } ?? "") } ?? "Make a reading schedule", systemImage: "calendar").lineLimit(1).fixedSize()
+                        .font(.system(size: 14, weight: .medium)).foregroundStyle(p.muted).padding(.horizontal, 14).frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain)
             }
         }.padding(.horizontal, w * 0.15)
     }

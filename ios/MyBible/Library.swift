@@ -264,6 +264,7 @@ struct LibraryView: View {
     @State private var reading: Book? = nil
     @State private var renaming: Renaming? = nil
     @State private var path: [Stop] = []
+    @State private var planning = false         // reading schedules
     @State private var listing = false          // every collection
     @State private var making: Making? = nil
     @State private var author: String? = nil
@@ -318,6 +319,7 @@ struct LibraryView: View {
             .onChange(of: m.libHome) { path = []; q = ""; searching = false }
             .onChange(of: m.libAsk, initial: true) { _, a in guard let a else { return }; m.libAsk = nil; if a == "all" { listing = true } else { path = [.list(a)]; q = ""; searching = false } }
             .onChange(of: path) { _, l in m.libList = l.lazy.compactMap { if case .list(let id) = $0 { id } else { nil } }.first ?? "" }
+            .sheet(isPresented: $planning) { PlansView().carry(m, p) }
             .sheet(isPresented: $listing) { ListsSheet { path = [.list($0)] }.carry(m, p) }
             .sheet(item: $making) { ListForm(making: $0) { _ in }.carry(m, p) }
             .modifier(GettingBook())
@@ -329,6 +331,7 @@ struct LibraryView: View {
     }
 
     @ViewBuilder private var options: some View {
+        Button { planning = true } label: { Label("Reading schedules", systemImage: "calendar") }
         if shelf.hasFolder {
             if !Mac.on { Section(shelf.scanning ? "Looking for new books…" : "\(shelf.byTitle.count.formatted()) books") {} }
             Picker("View", selection: $list) { Label("Grid", systemImage: "square.grid.2x2").tag(false); Label("List", systemImage: "list.bullet").tag(true) }.pickerStyle(.inline)

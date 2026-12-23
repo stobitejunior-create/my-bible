@@ -55,6 +55,9 @@ struct BookReader: View {
     @State private var said: String? = nil
     @State private var pager = Pager()
     @State private var safe = EdgeInsets()
+    @State private var plan: String?         // the reading schedule this is read for (Schedule.swift)
+    @State private var strayed = false       // jumped away from it, or its place was set by hand: noted again after a few pages
+    @State private var turns = 0
     @State private var hush: Task<Void, Never>?
     @AppStorage("bookSize") private var size = 19.0
     @AppStorage("bookFont") private var font = "newyork"
@@ -111,12 +114,19 @@ struct BookReader: View {
     private func load() async {
         guard let s = await Shelf.shared.open(book) else { failed = true; return }
         Shelf.shared.noteCover(book, s); deck.copy = { quote($0).copy(); copied() }
-        let d = m.rpos[book.key], i0 = d?["i"] as? Int ?? 0, f0 = d?["f"] as? Double ?? 0
+        var d = m.rpos[book.key]
+        if at == nil, ask == nil {
+            let s = m.plan(m.planBook).flatMap { $0.bible ? nil : $0 } ?? m.planFor(book); m.planBook = nil; plan = s?.id
+            if let s { d = ["i": s.at.i, "f": s.at.f, "o": s.at.o] }       // from its place, which may not be the book's
+            if let s, !s.begun, !s.anchor.isEmpty, s.at.o == 0 { d?["a"] = s.anchor }
+        }
+        let i0 = d?["i"] as? Int ?? 0, f0 = d?["f"] as? Double ?? 0
         if s is PDFSource { start = ask?.landing.map { (max(0, ask!.i), $0) } ?? (i0, .first); src = s }
         else if let e = await Task.detached(priority: .userInitiated, operation: { Epub(s) }).value {
             func ok(_ i: Int) -> Int { min(max(0, i), e.spine.count - 1) }
             if let a = ask, let l = a.landing { start = (ok(a.i), l) }
             else if let at, let i = e.spineIndex(at) { start = (i, at.contains("#") ? .anchor(at.components(separatedBy: "#").last ?? "") : .first) }
+            else if let a = d?["a"] as? String { start = (ok(i0), .anchor(a)) }
             else if let o = d?["o"] as? Int, o > 0 { start = (ok(i0), .letter(o)) }
             else { start = (ok(i0), f0 > 0 ? .part(f0) : .first) }
             deck.i = start!.0; src = s; epub = e
@@ -129,8 +139,26 @@ struct BookReader: View {
         let n = max(1, epub?.spine.count ?? count)
         let pct = pdf ? Double(deck.i + 1) / Double(n) : lens == nil ? (Double(deck.i) + deck.part) / Double(n) : Double(pageNow + 1) / Double(max(1, pageAll))
         m.setPlace(book.key, ["i": deck.i, "f": pdf ? 0 : deck.part, "o": deck.letter, "pct": min(1, pct), "title": book.title, "author": book.author, "fn": book.file, "k": pdf ? "pdf" : "epub"])
+        notePlan()
     }
-    private func close() { save(); dismiss() }
+    private func notePlan() {
+        guard let s = m.plan(plan) else { return }
+        if strayed { turns += 1; if turns < 3 { return } }
+        var a = Sched.At(i: deck.i, f: pdf ? 0 : Double(deck.page) / Double(max(1, deck.pages)), o: deck.letter, name: part(deck.i))       // where the page begins: its own words are still to be read
+        if a.i == s.at.i, a.o == s.at.o { strayed = false; return }
+        if !pdf, a.o == 0, deck.page > 0 { return }       // just opened: which words are on the page isn't known yet
+        if pdf ? deck.i == count - 1 && s.to.i >= count : deck.i == (epub?.spine.count ?? 0) - 1 && deck.page >= deck.pages - 1 && s.to.f >= 1 { a = s.last }       // the last page of the book
+        else if !pdf, s.to.f > 0, s.to.f < 1, a.i == s.to.i, a.f + 0.5 / Double(max(1, deck.pages)) >= s.to.f { a = s.last }       // the next chapter begins on this page
+        guard s.pos(a) >= s.start - s.unit else { return }
+        strayed = false; if let t = m.reached(s.id, a) { UINotificationFeedbackGenerator().notificationOccurred(.success); say(t, 2.6) }
+    }
+    /// You picked the last words you read.
+    private func stopped(_ x: BookSel) {
+        guard let s = m.plan(plan) else { return }
+        let t = m.reached(s.id, Sched.At(i: x.i, f: pdf ? 0 : Double(deck.page) / Double(max(1, deck.pages)), o: pdf ? 0 : x.s, name: part(x.i))); strayed = true; turns = 0
+        deck.clear(); UINotificationFeedbackGenerator().notificationOccurred(.success); say(t ?? "You’ll carry on from here", 2.2)
+    }
+    private func close() { if !strayed { save() }; dismiss() }
 
     // MARK: page numbers
     private var lens: [Int]? { epub == nil ? nil : text?.text.map(\.count) }
@@ -172,7 +200,14 @@ struct BookReader: View {
     private var bottom: some View {
         let all = pageAll, now = slide.map { Int($0.rounded()) } ?? pageNow, i = slide == nil ? deck.i : spot(now).0
         return VStack(spacing: 10) {
-            if let b = back { Button { back = nil; deck.go(b.i, .letter(b.letter)) } label: { Label("Back to page \(b.page + 1)", systemImage: "arrow.uturn.backward").font(.system(size: 14, weight: .medium)).padding(.horizontal, 16).frame(height: 38) }.buttonStyle(.plain).glass(p, touch: true) }
+            if let b = back { Button { back = nil; strayed = false; deck.go(b.i, .letter(b.letter)) } label: { Label("Back to page \(b.page + 1)", systemImage: "arrow.uturn.backward").font(.system(size: 14, weight: .medium)).padding(.horizontal, 16).frame(height: 38) }.buttonStyle(.plain).glass(p, touch: true) }
+            if let s = m.plan(plan) {
+                HStack(spacing: 10) {
+                    Image(systemName: "calendar").font(.system(size: 13, weight: .medium))
+                    Text(strayed ? "Your schedule is at \(s.say(s.at).ifEmpty("another page"))" : s.today(per: perPage) ?? "\(Int(s.part * 100))% of your schedule").lineLimit(1)
+                    if strayed { Button("Move it here") { strayed = false; turns = 0; notePlan() }.fontWeight(.semibold).foregroundStyle(p.accent).buttonStyle(.plain).fixedSize() }
+                }.font(.system(size: 13, weight: .medium)).padding(.horizontal, 16).frame(height: 38).glass(p)
+            }
             VStack(spacing: 2) {
                 if let t = epub?.title(at: i) { Text(t).font(.system(size: 13, weight: .medium)).lineLimit(1) }
                 if all > 1 { Slider(value: Binding(get: { slide ?? Double(pageNow) }, set: { slide = $0 }), in: 0...Double(all - 1)) { on in if !on, let s = slide { let to = spot(Int(s.rounded())); leave(); slide = nil; deck.go(to.0, to.1) } }.tint(p.accent) }
@@ -192,7 +227,7 @@ struct BookReader: View {
         if scroll { withAnimation(.easeOut(duration: 0.2)) { chrome = true } } else if x < 0.22 { deck.turn(-1) } else if x > 0.78 { deck.turn(1) } else { withAnimation(.easeOut(duration: 0.2)) { chrome = true } }
     }
     /// About to jump somewhere else in the book: remember this page.
-    private func leave() { back = (deck.i, deck.letter, pageNow) }
+    private func leave() { if !strayed { save() }; strayed = plan != nil; turns = 0; back = (deck.i, deck.letter, pageNow) }
     private func say(_ s: String, _ secs: Double = 1.4) { hush?.cancel(); withAnimation(.snappy) { said = s }; hush = Task { try? await Task.sleep(for: .seconds(secs)); if !Task.isCancelled { withAnimation { said = nil } } } }
     private func key(_ k: Key) -> Bool {
         if sheet != nil { return false }
@@ -218,8 +253,9 @@ struct BookReader: View {
                 Button { m.dropHi(id); deck.clear() } label: { PickTile(name: "Remove", icon: "trash") }
             }.buttonStyle(.plain).transition(.offset(y: deck.low ? -190 : 190).combined(with: .opacity))
         } else if let s = deck.sel {
-            let q = quote(s.q)
+            let q = quote(s.q), planned = m.plan(plan) != nil
             PickPanel(current: "", anyColor: false, color: { c in if !c.isEmpty { m.highlight(book, s, c, part: part(s.i)) } }, hint: "Drag the ends to take in more words", close: { deck.clear() }, top: deck.low) {
+                if planned { Button { stopped(s) } label: { PickTile(name: "Stopped here", icon: "flag") } }
                 Button { let x = m.highlight(book, s, (UserDefaults.standard.string(forKey: "recentColors") ?? "y").split(separator: " ").first.map(String.init) ?? "y", part: part(s.i)); deck.clear(); sheet = .note(x.id) } label: { PickTile(name: "Note", icon: "note.text") }
                 Button { q.copy(); deck.clear(); copied() } label: { PickTile(name: "Copy", icon: "square.on.square") }
                 ShareLink(item: q.plain) { PickTile(name: "Share", icon: "square.and.arrow.up") }

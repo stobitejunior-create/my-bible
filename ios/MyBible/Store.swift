@@ -67,6 +67,12 @@ final class AppModel {
     @ObservationIgnored var sharedVerses: [String: String] = [:]      // what the widgets have (WidgetVerses.swift)
     @ObservationIgnored var sharedReading: [Shared.Reading] = []
     @ObservationIgnored var reading: Task<Void, Never>?
+    // the reading schedule on the Bible page (Schedule.swift)
+    var planOn = UserDefaults.standard.string(forKey: "planOn") { didSet { save("planOn", planOn ?? "") } }
+    var planFollow = false              // the page is being read for it, so where you stop is noted
+    var planMine = Sched.At()           // the place this device noted last
+    var planGo: Sched.At? = nil         // asks the Bible to open here, at the top of the page
+    @ObservationIgnored var planBook: String?       // the schedule the next book is opened for
     var libAsk: String? = nil           // and to open a collection ("all" = the list of them)
     var libList = ""                    // the collection the Library is showing
     var sideOff = UserDefaults.standard.bool(forKey: "sideOff") { didSet { save("sideOff", sideOff) } }

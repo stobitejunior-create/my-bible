@@ -42,8 +42,9 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate {
 extension AppModel {
     /// Open Shepherding at "dash", "church", "pray" or "person/<id>".
     func openShepherd(_ go: String) { tab = .shepherd; shepGo = go }
-    func openLink(_ u: URL) {
+    @MainActor func openLink(_ u: URL) {
         guard u.scheme == "mybible" else { return }
+        if ["verse", "book", "bible", "library"].contains(u.host() ?? "") { return openReading(u) }
         switch u.host() { case "person": openShepherd("person/" + u.lastPathComponent); case "pray": openShepherd("pray"); case "church": openShepherd("church"); default: openShepherd("dash") }
     }
     /// Something changed: in a moment, set the reminders again and refresh the widgets.
@@ -113,6 +114,7 @@ extension AppModel {
     /// Give the widgets who is due, what was done today, and small photos.
     @MainActor func share() {
         guard Shared.dir != nil else { return }
+        shareReading()
         let f = flock, cal = Calendar.current, ids = Set(f.here.map(\.id))
         var l = Shared.List(day: cal.startOfDay(for: Date()).ms)
         let logs = f.here.flatMap { f.logs[$0.id] ?? [] }.filter { cal.isDateInToday(Date(ms: $0.at)) }
@@ -132,7 +134,7 @@ extension AppModel {
         for id in had.keys where !ids.contains(id) || photoTimes[id] == nil { if let u = Shared.face(id) { try? FileManager.default.removeItem(at: u) }; had[id] = nil; fresh = true }
         if fresh { UserDefaults.standard.set(had, forKey: "widgetFaces") }
         let old = Shared.read()
-        if fresh || old.items != l.items || old.done != l.done || old.day != l.day { Shared.write(l); WidgetCenter.shared.reloadAllTimelines() }
+        if fresh || old.items != l.items || old.done != l.done || old.day != l.day { Shared.write(l); for k in ["today", "pray"] { WidgetCenter.shared.reloadTimelines(ofKind: k) } }
     }
     /// Take in what was ticked on a widget.
     @MainActor func takeTicks() {

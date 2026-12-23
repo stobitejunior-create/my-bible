@@ -236,4 +236,4 @@ struct PrayWidget: Widget {
     }
 }
 
-@main struct MyBibleWidgets: WidgetBundle { var body: some Widget { TodayWidget(); PrayWidget() } }
+@main struct MyBibleWidgets: WidgetBundle { var body: some Widget { VerseWidget(); ReadingWidget(); TodayWidget(); PrayWidget() } }

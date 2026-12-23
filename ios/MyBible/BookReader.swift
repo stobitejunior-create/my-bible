@@ -101,6 +101,7 @@ struct BookReader: View {
         .preferredColorScheme(p.dark ? .dark : .light)
         .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { s in if s.top > safe.top || safe.bottom != s.bottom { safe = EdgeInsets(top: max(safe.top, s.top), leading: 0, bottom: s.bottom, trailing: 0) } }
         .task { await load() }
+        .onAppear { m.bookOpen = book.key }.onDisappear { if m.bookOpen == book.key { m.bookOpen = nil } }
         .onChange(of: deck.sel) { _, s in if s != nil, chrome { withAnimation { chrome = false } } }
         .keys(key)
         .sheet(item: $sheet) { s in sheetView(s).carry(m, p) }

@@ -61,6 +61,12 @@ final class AppModel {
     var shepGo: String? = nil           // a notification or widget asks Shepherding to open here
     var shepPart = UserDefaults.standard.string(forKey: "openPart") ?? "dash"      // dash, people or church
     var libHome = 0                     // the Mac sidebar asks the Library to go back to its first page
+    var libRead: Book? = nil            // a widget asks the Library to open this book
+    var closeAll = 0                    // a widget opens something: sheets and books in the way close
+    @ObservationIgnored var bookOpen: String?       // the book on screen
+    @ObservationIgnored var sharedVerses: [String: String] = [:]      // what the widgets have (WidgetVerses.swift)
+    @ObservationIgnored var sharedReading: [Shared.Reading] = []
+    @ObservationIgnored var reading: Task<Void, Never>?
     var libAsk: String? = nil           // and to open a collection ("all" = the list of them)
     var libList = ""                    // the collection the Library is showing
     var sideOff = UserDefaults.standard.bool(forKey: "sideOff") { didSet { save("sideOff", sideOff) } }

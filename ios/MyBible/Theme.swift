@@ -53,26 +53,5 @@ enum Highlights {
     static func of(_ id: String) -> HighlightColor? { all.first { $0.id == id } }
 }
 
-enum Fonts {
-    static let all: [(id: String, name: String)] = [("newyork", "New York"), ("georgia", "Georgia"), ("palatino", "Palatino"), ("iowan", "Iowan Old Style"),
-        ("charter", "Charter"), ("baskerville", "Baskerville"), ("hoefler", "Hoefler Text"), ("sf", "SF Pro"), ("avenir", "Avenir Next")]
-    static func font(_ id: String, _ size: CGFloat) -> Font {
-        switch id {
-        case "newyork": return .system(size: size, design: .serif)
-        case "sf": return .system(size: size)
-        case "georgia": return .custom("Georgia", size: size)
-        case "palatino": return .custom("Palatino", size: size)
-        case "iowan": return .custom("Iowan Old Style", size: size)
-        case "charter": return .custom("Charter", size: size)
-        case "baskerville": return .custom("Baskerville", size: size)
-        case "hoefler": return .custom("Hoefler Text", size: size)
-        case "avenir": return .custom("Avenir Next", size: size)
-        default: return .system(size: size, design: .serif)
-        }
-    }
-    static let spacing: [(id: String, name: String, extra: CGFloat)] = [("compact", "Compact", 0.25), ("normal", "Normal", 0.5), ("relaxed", "Relaxed", 0.8)]
-    static func lineSpacing(_ id: String, _ size: CGFloat) -> CGFloat { (spacing.first { $0.id == id }?.extra ?? 0.5) * size }
-}
-
 private struct PaletteKey: EnvironmentKey { static let defaultValue = Palette.light }
 extension EnvironmentValues { var palette: Palette { get { self[PaletteKey.self] } set { self[PaletteKey.self] = newValue } } }

@@ -7,7 +7,7 @@ import ContactsUI
 import UserNotifications
 
 /// Pages that open over the tabs need the app's data and colours handed to them.
-extension View { func carry(_ m: AppModel, _ p: Palette) -> some View { environment(m).environment(\.palette, p).preferredColorScheme(p.dark ? .dark : .light) } }
+extension View { func carry(_ m: AppModel, _ p: Palette) -> some View { modifier(ClosesForWidgets(m: m)).environment(m).environment(\.palette, p).preferredColorScheme(p.dark ? .dark : .light) } }
 extension String { func ifEmpty(_ s: String) -> String { isEmpty ? s : self } }
 
 extension Date {

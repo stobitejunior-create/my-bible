@@ -108,16 +108,7 @@ struct VerseImageSheet: View {
     @State private var font = 0
     @State private var image: Image? = nil
 
-    static let backs: [(name: String, colors: [Color], ink: Color)] = [
-        ("Dawn", [Palette.hex(0xf6d5b8), Palette.hex(0xe8a0a0), Palette.hex(0x8b6fae)], .white),
-        ("Night", [Palette.hex(0x0f2027), Palette.hex(0x203a43), Palette.hex(0x2c5364)], .white),
-        ("Sea", [Palette.hex(0x2b5876), Palette.hex(0x4e4376)], .white),
-        ("Olive", [Palette.hex(0x556b2f), Palette.hex(0x8f9d5a)], .white),
-        ("Paper", [Palette.hex(0xf7f1e3), Palette.hex(0xeadfc6)], Palette.hex(0x3b3024)),
-        ("Ink", [Palette.hex(0x111111), Palette.hex(0x2a2a2a)], Palette.hex(0xf2f2f2)),
-        ("Sky", [Palette.hex(0x89c2f5), Palette.hex(0x4a7fd4)], .white),
-        ("Rose", [Palette.hex(0xffdde1), Palette.hex(0xee9ca7)], Palette.hex(0x4a2030)),
-    ]
+    static var backs: [(name: String, colors: [Color], ink: Color)] { Backs.all }
     static let fonts: [(name: String, id: String)] = [("Serif", "newyork"), ("Baskerville", "baskerville"), ("Avenir", "avenir"), ("Georgia", "georgia")]
 
     var body: some View {

@@ -322,6 +322,7 @@ struct LibraryView: View {
             .sheet(item: $making) { ListForm(making: $0) { _ in }.carry(m, p) }
             .modifier(GettingBook())
             .sheet(item: $renaming) { r in RenameSheet(what: r).carry(m, p) }
+            .onChange(of: m.libRead, initial: true) { _, b in if let b { m.libRead = nil; reading = b } }
             .fullScreenCover(item: $reading) { b in BookReader(book: b).carry(m, p) }
         }
         .tint(Mac.on ? p.accent : p.ink)

@@ -60,8 +60,9 @@ struct VerseTimes: AppIntentTimelineProvider {
 
 struct VerseView: View {
     @Environment(\.widgetFamily) private var family
+    @Environment(\.widgetRenderingMode) private var mode
     let e: VerseEntry
-    private var ink: Color { e.back < 0 ? .primary : Backs.all[e.back].ink }
+    private var ink: Color { e.back < 0 || mode != .fullColor ? .primary : Backs.all[e.back].ink }
     private var size: CGFloat {
         let n = e.verse?.t.count ?? 0
         switch family {

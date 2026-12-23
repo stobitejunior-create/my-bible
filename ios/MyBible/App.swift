@@ -13,7 +13,7 @@ struct MyBibleApp: App {
         NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { _ in AppModel.shared.flush() }
     }
     var body: some Scene {
-        WindowGroup { Root().environment(model).onOpenURL { model.openLink($0) }.task {
+        WindowGroup { Root().environment(model).onOpenURL { model.openLink($0) }.handlesExternalEvents(preferring: ["*"], allowing: ["*"]).task {
             #if DEBUG && targetEnvironment(macCatalyst)
             if UserDefaults.standard.string(forKey: "makeCovers") != nil { return await CoverPack.make() }
             #endif
@@ -21,7 +21,7 @@ struct MyBibleApp: App {
             if Mac.on, Shelf.shared.hasFolder { try? await Task.sleep(for: .seconds(8)); await Shelf.shared.scan(); await BookIndex.shared.refresh() } } }       // keep the words of new books ready to search
             .defaultSize(width: 1180, height: 820)
             .commands { Keys(m: model) }
-            .onChange(of: phase) { _, p in if p == .active { model.takeTicks(); model.remind(); Task { await model.syncNow(); await model.cloudSync() } } else { model.flush(); if p == .background { model.share(); Task { await model.cloudSync() } } } }
+            .onChange(of: phase) { _, p in if p == .active { model.takeTicks(); model.remind(); Task { await model.syncNow(); await model.cloudSync() } } else { model.flush(); if Mac.on, p == .inactive { model.share() }; if p == .background { model.share(); Task { await model.cloudSync() } } } }
     }
 }
 
@@ -50,7 +50,7 @@ struct Root: View {
                 try? await Task.sleep(for: .seconds(1.5))
                 await Task.detached(priority: .utility) { _ = Bible.text("kjv"); _ = Bible.lexicon.count; _ = Bible.defs.count }.value
             }
-            .task { while !Task.isCancelled { try? await Task.sleep(for: .seconds(60)); await m.syncNow(); await m.cloudSync() } }   // other devices' changes
+            .task { while !Task.isCancelled { try? await Task.sleep(for: .seconds(60)); await m.syncNow(); await m.cloudSync(); if Mac.on { m.takeTicks(); m.share() } } }   // on a Mac the widgets are in view while the app is open; other devices' changes
     }
 }
 

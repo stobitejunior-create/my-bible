@@ -4,12 +4,12 @@
 import SwiftUI
 
 enum Shared {
-    static let group = "group.stobitephotography.MyBible"
     #if targetEnvironment(macCatalyst)
-    static var dir: URL? { nil }       // the Mac version has no widgets
+    static let group = "G73K6G7TQ6.stobitephotography.MyBible"       // a Mac wants the team first (Mac.entitlements)
     #else
-    static var dir: URL? { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) }
+    static let group = "group.stobitephotography.MyBible"
     #endif
+    static var dir: URL? { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) }
 
     struct Item: Codable, Identifiable, Hashable { var id: String, pid: String, name: String, first: String, duty: String, due: Double, rgb: [Double] }
     struct List: Codable { var items: [Item] = [], day = 0.0, done: [String: Int] = [:] }      // done = ticked on `day`, by duty

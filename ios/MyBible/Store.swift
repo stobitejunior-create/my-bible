@@ -58,6 +58,9 @@ final class AppModel {
 
     // tabs
     var tab = AppTab(rawValue: UserDefaults.standard.string(forKey: "openTab") ?? "") ?? .bible      // never saved: only a launch argument (-openTab shepherd -openPart people), to look at a screen from the Mac
+    @ObservationIgnored var leftAt: Date?        // when you last left the app
+    @ObservationIgnored var sentAt = Date.distantPast       // when a link or notification last opened something
+    var undo: Undo?                     // something was just deleted, and can be brought back for a moment
     var shepGo: String? = nil           // a notification or widget asks Shepherding to open here
     var shepPart = UserDefaults.standard.string(forKey: "openPart") ?? "dash"      // dash, people or church
     var libHome = 0                     // the Mac sidebar asks the Library to go back to its first page
@@ -144,9 +147,22 @@ final class AppModel {
         let on: Bool
         if let i = bookmarks.firstIndex(where: { $0.b == b && $0.c == c1 && $0.v == v }) { bookmarks.remove(at: i); on = false }
         else { bookmarks.insert(Spot(b: b, c: c1, v: v, t: now), at: 0); on = true }
-        bookmarksT = now
-        put("x-bookmarks", ["list": bookmarks.map { ["b": $0.b, "c": $0.c, "v": $0.v, "t": $0.t] }]); persist()
+        tomb[Self.spotKey(b, c1, v)] = on ? nil : now
+        bookmarksT = now; putBookmarks(); persist()
         return on
+    }
+    // Each bookmark stands for itself, so ones added on two devices both stay; "k-<book>.<chapter>.<verse>" in `tomb` says when one was taken off.
+    static func spotKey(_ b: Int, _ c1: Int, _ v: Int) -> String { "k-\(b).\(c1).\(v)" }
+    private func putBookmarks() { put("x-bookmarks", ["list": bookmarks.map { ["b": $0.b, "c": $0.c, "v": $0.v, "t": $0.t] }, "gone": tomb.filter { $0.key.hasPrefix("k-") }]) }
+    /// Take in another device's bookmarks, and the ones it took off. True if ours changed.
+    @discardableResult func takeBookmarks(_ theirs: [Spot], gone: [String: Double]) -> Bool {
+        var at: [String: Spot] = [:]
+        for s in bookmarks + theirs { let k = Self.spotKey(s.b, s.c, s.v); if s.t > at[k]?.t ?? -1 { at[k] = s } }
+        for (k, t) in gone where k.hasPrefix("k-") && t > tomb[k] ?? 0 { tomb[k] = t }
+        for (k, s) in at { if let t = tomb[k] { if t >= s.t { at[k] = nil } else { tomb[k] = nil } } }
+        let l = at.values.sorted { ($1.t, $0.b, $0.c, $0.v) < ($0.t, $1.b, $1.c, $1.v) }
+        guard l != bookmarks else { return false }
+        bookmarks = l; return true
     }
 
     // MARK: saving on the device
@@ -178,8 +194,15 @@ final class AppModel {
         let u = stateURL
         saver.async { if let d = try? JSONSerialization.data(withJSONObject: s) { try? d.write(to: u, options: .atomic) } }
     }
+    /// What was saved last time. If the file is damaged it is put aside, never written over, and the newest backup is used.
+    private func readState() -> [String: Any]? {
+        guard FileManager.default.fileExists(atPath: stateURL.path) else { return nil }
+        if let d = try? Data(contentsOf: stateURL), let s = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { return s }
+        try? FileManager.default.moveItem(at: stateURL, to: stateURL.deletingLastPathComponent().appendingPathComponent("state-damaged-\(Int(now)).json"))
+        return Backup.all().lazy.compactMap { $0.read() }.first
+    }
     private func loadState() {
-        guard let d = try? Data(contentsOf: stateURL), let s = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
+        guard let s = readState() else { return }
         for (k, v) in s["marks"] as? [String: [String: Any]] ?? [:] { if let m = Mark(v) { marks[k] = m } }
         for (k, v) in s["hi"] as? [String: [String: Any]] ?? [:] { if let x = BookMark(k, v) { hi[k] = x } }
         bookmarks = Self.spots(s["bookmarks"])
@@ -345,9 +368,9 @@ final class AppModel {
                 if id.hasPrefix("s-i-") { storePhoto(String(id.dropFirst(4))) }
                 if shep[id] == nil { tomb[id] = now } else { tomb[id] = nil }
             } else if id == "x-bookmarks" {
-                let theirs = Self.spots(d?["list"])
+                let theirs = Self.spots(d?["list"]), gone = d?["gone"] as? [String: NSNumber]
                 bookmarksT = now
-                bookmarks = first ? theirs + bookmarks.filter { x in !theirs.contains { $0.b == x.b && $0.c == x.c && $0.v == x.v } } : theirs
+                if first || gone != nil { takeBookmarks(theirs, gone: (gone ?? [:]).mapValues(\.doubleValue)) } else { bookmarks = theirs }      // the phone site doesn't say what it took off
             } else if id.hasPrefix("r-") {
                 let k = String(id.dropFirst(2))
                 if let d, (d["t"] as? Double ?? 0) > (rpos[k]?["t"] as? Double ?? 0) { rpos[k] = d }
@@ -362,8 +385,15 @@ final class AppModel {
     // A free Apple ID can't use Apple's iCloud database, so the app keeps "My Bible.json" in an iCloud Drive folder you
     // pick (Files). Every device that picks the same folder shares it; each highlight and note keeps the newest change.
     var cloudFolder = UserDefaults.standard.string(forKey: "cloudFolder") ?? ""
-    var cloudAt: Double = 0
-    var cloudError = ""
+    var cloudAt = UserDefaults.standard.double(forKey: "cloudAt") { didSet { save("cloudAt", cloudAt); if cloudError.isEmpty, cloudBad > 0 { cloudBad = 0 } } }      // when it last worked
+    var cloudError = "" { didSet { if cloudError.isEmpty { cloudBad = 0; cloudLost = false } else if cloudBad == 0 { cloudBad = now } } }
+    var cloudLost = false               // the folder itself can't be found
+    private var cloudBad = UserDefaults.standard.double(forKey: "cloudBad") { didSet { save("cloudBad", cloudBad) } }      // when it first went wrong, since it last worked
+    /// Worth telling you about: the folder is gone, or nothing has got through for a while (a few minutes is normal while iCloud catches up).
+    var cloudTrouble: String? {
+        guard cloudOn, !cloudError.isEmpty, cloudLost || (cloudBad > 0 && now - cloudBad > 15 * 60000) else { return nil }
+        return cloudLost ? cloudError : cloudError + (cloudAt > 0 ? " It last worked \(Date(ms: cloudAt).formatted(.relative(presentation: .named)))." : "")
+    }
     var cloudOn: Bool { !cloudFolder.isEmpty }
     @ObservationIgnored private var cloudTask: Task<Void, Never>?
     @ObservationIgnored private var cloudBusy = false
@@ -379,7 +409,7 @@ final class AppModel {
             Task { await cloudSync() }
         } catch { cloudError = "Couldn’t use that folder: \(error.localizedDescription)" }
     }
-    @MainActor func cloudOff() { cloudFolder = ""; save("cloudFolder", ""); UserDefaults.standard.removeObject(forKey: "cloudBookmark"); cloudAt = 0; cloudError = "" }
+    @MainActor func cloudOff() { cloudFolder = ""; save("cloudFolder", ""); UserDefaults.standard.removeObject(forKey: "cloudBookmark"); cloudError = ""; cloudAt = 0 }
     private func cloudURL() -> URL? {
         guard let d = UserDefaults.standard.data(forKey: "cloudBookmark") else { return nil }
         var stale = false
@@ -394,8 +424,11 @@ final class AppModel {
     }
     /// Read the folder's file, take in anything newer, write the result back.
     @MainActor func cloudSync() async {
-        guard cloudOn, !cloudBusy, let dir = cloudURL() else { return }
-        cloudBusy = true; defer { cloudBusy = false }
+        guard cloudOn, !cloudBusy else { return }
+        guard let dir = cloudURL(), !dir.path.contains("/.Trash/"), Self.coordinated(dir, { FileManager.default.fileExists(atPath: dir.path) }) else {
+            cloudLost = true; cloudError = "The “\(cloudFolder)” folder can’t be found. It may have been moved, renamed or deleted, so this device isn’t sharing with your others."; return
+        }
+        cloudLost = false; cloudBusy = true; defer { cloudBusy = false }
         let file = dir.appendingPathComponent(Self.cloudFile)
         let theirs: Data? = await Task.detached { Self.coordinated(dir) { () -> Data? in
             try? FileManager.default.startDownloadingUbiquitousItem(at: file)
@@ -482,14 +515,13 @@ final class AppModel {
             let had = shep[k] != nil; shep[k] = nil; tomb[k] = t
             if had { put(k, nil); changed = true; if k.hasPrefix("s-i-") { storePhoto(String(k.dropFirst(4))) } }
         }
-        for (k, t) in j["tomb"] as? [String: Double] ?? [:] where !k.hasPrefix("s-") && !k.hasPrefix("h-") && t > max(marks[k]?.t ?? 0, tomb[k] ?? 0) {
+        for (k, t) in j["tomb"] as? [String: Double] ?? [:] where !k.hasPrefix("s-") && !k.hasPrefix("h-") && !k.hasPrefix("k-") && t > max(marks[k]?.t ?? 0, tomb[k] ?? 0) {
             let had = marks[k] != nil; marks[k] = nil; tomb[k] = t
             if had { put(k, nil); changed = true }
         }
-        if let bt = j["bookmarksT"] as? Double, bt > bookmarksT {
-            bookmarks = Self.spots(j["bookmarks"]); bookmarksT = bt; changed = true
-            put("x-bookmarks", ["list": bookmarks.map { ["b": $0.b, "c": $0.c, "v": $0.v, "t": $0.t] }])
-        }
+        let spots = Self.spots(j["bookmarks"])
+        if takeBookmarks(spots, gone: j["tomb"] as? [String: Double] ?? [:]) { changed = true; putBookmarks() }
+        bookmarksT = Set(spots.map { Self.spotKey($0.b, $0.c, $0.v) }) == Set(bookmarks.map { Self.spotKey($0.b, $0.c, $0.v) }) ? max(bookmarksT, j["bookmarksT"] as? Double ?? 0) : now
         for (k, d) in j["rpos"] as? [String: [String: Any]] ?? [:] where ShepDoc.num(d["t"]) > ShepDoc.num(rpos[k]?["t"]) { rpos[k] = d; changed = true }
         if changed { followNames() }
         let theirs = Self.spots(j["history"])

@@ -58,6 +58,7 @@ struct BookReader: View {
     @State private var plan: String?         // the reading schedule this is read for (Schedule.swift)
     @State private var strayed = false       // jumped away from it, or its place was set by hand: noted again after a few pages
     @State private var turns = 0
+    @State private var locked = false            // copy-protected
     @State private var hush: Task<Void, Never>?
     @AppStorage("bookSize") private var size = 19.0
     @AppStorage("bookFont") private var font = "newyork"
@@ -81,8 +82,9 @@ struct BookReader: View {
                     .onChange(of: scroll) { self.start = (deck.i, .first) }
             } else if failed {
                 VStack(spacing: 10) {
-                    Text("Couldn’t open this book.").foregroundStyle(p.ink)
-                    Text("Check it opens in Files, then try again.").font(.system(size: 13)).foregroundStyle(p.muted)
+                    if locked { Image(systemName: "lock").font(.system(size: 34)).foregroundStyle(p.faint).padding(.bottom, 4) }
+                    Text(locked ? "This book is copy-protected" : "Couldn’t open this book.").font(.system(size: 17, weight: .semibold)).foregroundStyle(p.ink)
+                    Text(locked ? "Only the app or shop it came from can open it. If you have another copy without protection, put that in your books folder instead." : "Check it opens in Files, then try again.").font(.system(size: 14)).foregroundStyle(p.muted).multilineTextAlignment(.center).frame(maxWidth: 380).padding(.horizontal, 24)
                     Button("Close") { dismiss() }.buttonStyle(PillStyle(p: p))
                 }
             } else {
@@ -123,6 +125,7 @@ struct BookReader: View {
         let i0 = d?["i"] as? Int ?? 0, f0 = d?["f"] as? Double ?? 0
         if s is PDFSource { start = ask?.landing.map { (max(0, ask!.i), $0) } ?? (i0, .first); src = s }
         else if let e = await Task.detached(priority: .userInitiated, operation: { Epub(s) }).value {
+            if e.locked { locked = true; failed = true; return }
             func ok(_ i: Int) -> Int { min(max(0, i), e.spine.count - 1) }
             if let a = ask, let l = a.landing { start = (ok(a.i), l) }
             else if let at, let i = e.spineIndex(at) { start = (i, at.contains("#") ? .anchor(at.components(separatedBy: "#").last ?? "") : .first) }

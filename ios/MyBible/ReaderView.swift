@@ -42,7 +42,7 @@ struct ReaderView: View {
     @State private var said: String? = nil           // a few words shown for a moment after a change
     @State private var sayTask: Task<Void, Never>?
 
-    enum Sheet: Identifiable { case verse(Int), note(Int), books, versions, settings, search, menu, marks, bookmarks, history, plans, sync, strongs(String, String), image(String, String), icloud, slides
+    enum Sheet: Identifiable { case verse(Int), note(Int), books, versions, settings, search, menu, marks, bookmarks, history, plans, sync, strongs(String, String), image(String, String), icloud, backups, slides
         var id: String { "\(self)" } }
 
     var body: some View {
@@ -123,9 +123,11 @@ struct ReaderView: View {
             auto.speed = { 14 * m.autoSpeed * m.fontSize / 20 }
             auto.onEnd = { guard m.next(1) != nil else { return false }; turn(1); return true }
             speaker.onChapterEnd = { [self] in
-            guard m.next(1) != nil else { return }
+            guard m.next(1) != nil else { return false }
+            if UIApplication.shared.applicationState == .background { turnUnseen(); listen(); return true }        // no pause: the phone may put the app to sleep in the quiet
             turn(1)
-            Task { try? await Task.sleep(for: .milliseconds(700)); listen() }
+            Task { @MainActor in try? await Task.sleep(for: .milliseconds(700)); if speaker.on { listen() } }      // you may have stopped it meanwhile
+            return true
         } }
     }
 
@@ -186,7 +188,7 @@ struct ReaderView: View {
 
     private func listen(from: Int = 1) {
         let verses = Bible.chapter(m.version, m.book, m.chapter).enumerated().map { ($0.offset + 1, VerseText.plain($0.element)) }
-        speaker.play(verses, from: from, rate: m.speechRate)
+        speaker.play(verses, from: from, rate: m.speechRate, title: Bible.ref(m.book, m.chapter), version: m.ver.name)
     }
     // MARK: words
     /// The Strong's numbers for a word on the page. Versions without numbers of their own use the KJV's word in the same verse.
@@ -296,6 +298,7 @@ struct ReaderView: View {
                 }.padding(.horizontal, 5).glass(p, touch: true)
             }
             Button { sheet = .menu } label: { Image(systemName: Mac.on ? "ellipsis" : "line.3.horizontal").font(.system(size: 17, weight: .medium)).frame(width: 44, height: 44).contentShape(Circle()) }.glass(p, Circle(), touch: true)
+                .overlay(alignment: .topTrailing) { if m.cloudTrouble != nil { Circle().fill(p.red).frame(width: 10, height: 10).offset(x: -3, y: 3).accessibilityLabel("iCloud needs a look") } }
             Spacer(minLength: 0)
             if Mac.on, let s = selectedRef { Text(s).font(.system(size: 15, weight: .semibold)).lineLimit(1).padding(.horizontal, 16).frame(height: 44).glass(p) } else {
             HStack(spacing: 0) {
@@ -492,6 +495,11 @@ struct ReaderView: View {
         took(top: top); pull.release(speed); planTurned(d)
         if barHidden { Task { @MainActor in barHidden = false } }
     }
+    /// On to the next chapter while the screen is off or another app is in front: nothing slides, as nothing would move.
+    private func turnUnseen() {
+        guard let (b, c) = m.next(1) else { return }
+        near = []; cut = [:]; selected = []; m.go(b, c); took(top: true); planTurned(1)
+    }
     func open(_ b: Int, _ c: Int, verse: Int? = nil, plan: Bool = false) {
         if !plan { noteNow() }
         sheet = nil; selected = []; m.tab = .bible
@@ -569,6 +577,7 @@ struct ReaderView: View {
         case .sync: SyncView()
         case .plans: PlansView()
         case .icloud: CloudView()
+        case .backups: BackupsView()
         case .strongs(let w, let id): StrongsView(word: w, id: id, highlight: wordMenu == nil ? nil : highlightHeld) { b, c, v in open(b, c, verse: v) }.presentationDetents(UIDevice.current.userInterfaceIdiom == .phone ? [.fraction(0.7), .large] : [.large])
         case .image(let t, let r): VerseImageSheet(text: t, ref: r)
         }

@@ -440,6 +440,17 @@ extension AppModel {
         return draw(CGSize(width: 640, height: 800), CGRect(x: -x * z, y: -y * z, width: s.width * z, height: s.height * z))
     }
     func removeDoc(_ key: String) { guard shep[key] != nil else { return }; shep[key] = nil; tomb[key] = now; put(key, nil); persist(); remind() }
+    /// Delete one thing at once, with Undo for a few seconds.
+    func delete(_ key: String, _ say: String) {
+        guard let was = shep[key] else { return }
+        withAnimation(.snappy) {
+            removeDoc(key)
+            undo = Undo(text: say) { [weak self] in
+                guard let self else { return }
+                var d = was.dict; d["t"] = now; if let x = ShepDoc(key, d) { keepDoc(x) }
+            }
+        }
+    }
     /// Delete a person and everything kept about them.
     func removePerson(_ id: String) { for k in shep.filter({ $0.value.pid == id }).keys { removeDoc(k) }; storePhoto(id) }
     /// Log a prayer for today, or take today's back.

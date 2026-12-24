@@ -47,6 +47,7 @@ struct MacSide: View {
             search.padding(.horizontal, 12).padding(.top, 14).padding(.bottom, 10)
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
+                    row("Today", "sun.max", m.tab == .today) { m.tab = .today }
                     row("Read", "book", m.tab == .bible, "\(Bible.names[m.book]) \(m.chapter + 1)") { m.tab = .bible; m.bibleTapped() }
                     row("Schedules", "calendar", false, count(m.plans.filter { !$0.done }.count)) { ask(.plans) }
                     row("Highlights", "highlighter", false, count(m.marks.count)) { ask(.marks) }
@@ -67,6 +68,7 @@ struct MacSide: View {
                 }.padding(.horizontal, 12).padding(.bottom, 16)
             }
             .scrollIndicators(.never).scrollBounceBehavior(.basedOnSize)
+            if m.cloudTrouble != nil { row("iCloud needs a look", "exclamationmark.icloud", false) { m.tab = .today }.padding(.horizontal, 12) }
             row("Settings", "gearshape", false) { ask(.settings) }.padding(.horizontal, 12).padding(.vertical, 12)
         }
         .background { p.side.ignoresSafeArea() }

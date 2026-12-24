@@ -17,11 +17,12 @@ struct MyBibleApp: App {
             #if DEBUG && targetEnvironment(macCatalyst)
             if UserDefaults.standard.string(forKey: "makeCovers") != nil { return await CoverPack.make() }
             #endif
-            Mac.window(); model.macFolders()
+            Mac.window(); model.backUp(); model.newDay(); model.macFolders()
             if Mac.on, Shelf.shared.hasFolder { try? await Task.sleep(for: .seconds(8)); await Shelf.shared.scan(); await BookIndex.shared.refresh() } } }       // keep the words of new books ready to search
             .defaultSize(width: 1180, height: 820)
             .commands { Keys(m: model) }
-            .onChange(of: phase) { _, p in if p == .active { model.takeTicks(); model.remind(); Task { await model.syncNow(); await model.cloudSync() } } else { model.flush(); if Mac.on, p == .inactive { model.share() }; if p == .background { model.share(); Task { await model.cloudSync() } } } }
+            .onChange(of: phase) { was, p in if p == .active { model.backUp(); model.newDay(); model.takeTicks(); model.remind(); Task { await model.syncNow(); await model.cloudSync() } } else { model.flush(); if was == .active { model.leftAt = Date() }; if Mac.on, p == .inactive { model.share() }; if p == .background { Wake.ask(); model.share(); Task { await model.cloudSync() } } } }
+        .backgroundTask(.appRefresh(Wake.id)) { await Wake.run() }
     }
 }
 
@@ -35,11 +36,13 @@ struct Root: View {
         if Mac.on && !m.sideOff && !(m.fullScreen && m.tab == .bible) { MacSide().frame(width: 264).zIndex(1).transition(.move(edge: .leading)) }
         ZStack {
             ReaderView().modifier(TabPage(on: m.tab == .bible))
+            if opened.contains(.today) { TodayView().modifier(TabPage(on: m.tab == .today)) }
             if opened.contains(.library) { LibraryView().modifier(TabPage(on: m.tab == .library)) }
             if opened.contains(.shuffle) { ShuffleView().modifier(TabPage(on: m.tab == .shuffle)) }
             if opened.contains(.shepherd) { ShepherdView().modifier(TabPage(on: m.tab == .shepherd)) }
             if !Mac.on { VStack { Spacer(); if m.tab != .bible || !m.navHidden { NavBar().transition(.move(edge: .bottom).combined(with: .opacity)) } }
                 .ignoresSafeArea(.keyboard) }
+            VStack { Spacer(); if let u = m.undo { UndoBar(u: u).id(u.id).padding(.bottom, NavBar.room + 8).transition(.move(edge: .bottom).combined(with: .opacity)) } }.ignoresSafeArea(.keyboard)
         }
         }
             .onChange(of: m.tab, initial: true) { _, t in opened.insert(t) }
@@ -61,9 +64,9 @@ struct TabPage: ViewModifier {
 }
 
 enum AppTab: String, CaseIterable {
-    case bible, library, shuffle, shepherd
-    var name: String { switch self { case .bible: "Bible"; case .library: "Library"; case .shuffle: "Shuffle"; case .shepherd: "Shepherding" } }
-    var icon: String { switch self { case .bible: "book"; case .library: "books.vertical"; case .shuffle: "shuffle"; case .shepherd: "person.2" } }
+    case today, bible, library, shuffle, shepherd
+    var name: String { switch self { case .today: "Today"; case .bible: "Bible"; case .library: "Library"; case .shuffle: "Shuffle"; case .shepherd: "Shepherding" } }
+    var icon: String { switch self { case .today: "sun.max"; case .bible: "book"; case .library: "books.vertical"; case .shuffle: "shuffle"; case .shepherd: "person.2" } }
 }
 
 /// The floating bar at the bottom. In the Bible it slides away while you read down, like the top bar.
@@ -97,9 +100,9 @@ struct NavBar: View {
                 .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
             }
         }
-        .padding(5).frame(maxWidth: 400)
+        .padding(5).frame(maxWidth: 440)
         .glass(p, tint: p.card.opacity(0.25))
-        .padding(.horizontal, 18).padding(.bottom, 4)
+        .padding(.horizontal, 14).padding(.bottom, 4)
     }
 }
 extension View { func navRoom() -> some View { contentMargins(.bottom, NavBar.room + 12, for: .scrollContent) } }

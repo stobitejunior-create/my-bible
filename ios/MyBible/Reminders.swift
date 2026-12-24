@@ -3,6 +3,7 @@
 import SwiftUI
 import UserNotifications
 import WidgetKit
+import BackgroundTasks
 
 /// What you can be reminded of. Each is off until you turn it on; times are minutes after midnight.
 enum Remind: String, CaseIterable, Identifiable {
@@ -17,6 +18,17 @@ enum Remind: String, CaseIterable, Identifiable {
     var at: Int { get { UserDefaults.standard.object(forKey: rawValue + "At") as? Int ?? usual ?? 540 } nonmutating set { UserDefaults.standard.set(newValue, forKey: rawValue + "At") } }
     static var any: Bool { allCases.contains { $0.on } }
     static func allow() async -> Bool { (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) == true }
+}
+
+/// Now and then the phone wakes the app for a moment without showing it: take in what your other devices did, and set the reminders again.
+enum Wake {
+    static let id = "stobitephotography.MyBible.refresh"
+    static func ask() {
+        #if !targetEnvironment(macCatalyst)
+        let r = BGAppRefreshTaskRequest(identifier: id); r.earliestBeginDate = Date().addingTimeInterval(8 * 3600); try? BGTaskScheduler.shared.submit(r)
+        #endif
+    }
+    @MainActor static func run() async { ask(); let m = AppModel.shared; m.takeTicks(); await m.cloudSync(); await m.schedule(); m.flush() }
 }
 
 /// Hears about notifications you tap, or tick from the notification itself.
@@ -41,9 +53,10 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate {
 
 extension AppModel {
     /// Open Shepherding at "dash", "church", "pray" or "person/<id>".
-    func openShepherd(_ go: String) { tab = .shepherd; shepGo = go }
+    func openShepherd(_ go: String) { sentAt = Date(); tab = .shepherd; shepGo = go }
     @MainActor func openLink(_ u: URL) {
         guard u.scheme == "mybible" else { return }
+        sentAt = Date()
         if ["verse", "book", "bible", "library"].contains(u.host() ?? "") { return openReading(u) }
         switch u.host() { case "person": openShepherd("person/" + u.lastPathComponent); case "pray": openShepherd("pray"); case "church": openShepherd("church"); default: openShepherd("dash") }
     }
@@ -52,7 +65,7 @@ extension AppModel {
         remindTask?.cancel()
         remindTask = Task { @MainActor in try? await Task.sleep(for: .milliseconds(500)); if !Task.isCancelled { await schedule() } }
     }
-    /// Make the next ten days of notifications from what is due. Every change makes them again, so a tick takes its reminder away.
+    /// Make the coming weeks' notifications from what is due. Every change makes them again, so a tick takes its reminder away.
     @MainActor func schedule() async {
         share()
         let c = UNUserNotificationCenter.current(), l = notices()
@@ -74,8 +87,18 @@ extension AppModel {
         func time(_ d: Date, _ mins: Int) -> Date { cal.date(bySettingHour: mins / 60, minute: mins % 60, second: 0, of: d) ?? d }
         func names(_ l: [String]) -> String { l.count <= 4 ? ListFormatter.localizedString(byJoining: l) : l.prefix(3).joined(separator: ", ") + " and \(l.count - 3) more" }
         func what(_ j: Job) -> String { j.duty == .visit ? "visit \(j.x.first)" : "follow up \(j.x.first)" }
-        for i in 0..<10 {
-            guard let d = cal.date(byAdding: .day, value: i, to: today) else { continue }
+        // An iPhone keeps only 64 waiting. So: every reminder for the coming days, until 38 are used, then one a day for as long
+        // as they last, and a last one that asks you to open the app. Opening it, or the phone waking it now and then, makes them all again.
+        var far = 0
+        for i in 0..<60 {
+            guard let d = cal.date(byAdding: .day, value: i, to: today), far < 16 else { break }
+            if out.count >= 38 || i >= 10 {
+                let due = work.filter { $0.due <= d }, pray = prayers.filter { $0.due <= d }
+                guard let r = [Remind.morning, .evening, .pray].first(where: { $0.on && !($0 == .pray ? pray : due).isEmpty }) else { continue }
+                let n = due.count; far += 1
+                add("f-\(i)", time(d, r.at), r == .pray ? "Time to pray" : n == 1 ? "1 thing to do today" : "\(n) things to do today", r == .pray ? "Pray for " + names(pray.map(\.x.first)) : names(due.map(what)).capitalizedFirst, badge: n + pray.count, go: r == .pray ? "pray" : "dash")
+                continue
+            }
             let due = work.filter { $0.due <= d }, pray = prayers.filter { $0.due <= d }, k = "\(cal.component(.year, from: d))-\(cal.component(.month, from: d))-\(cal.component(.day, from: d))", n = due.count + pray.count
             if Remind.morning.on, !due.isEmpty {
                 let at = time(d, Remind.morning.at)
@@ -102,7 +125,11 @@ extension AppModel {
         if Remind.birthday.on {
             for (x, b) in f.here.compactMap({ x in Birthday.next(x.birthday).map { (x, $0) } }).sorted(by: { $0.1 < $1.1 }).prefix(8) { add("b-" + x.id, time(b, Remind.morning.at), "\(x.name)’s birthday", "Send \(x.first) a message today", go: "person/" + x.id) }
         }
-        var l = out.sorted { $0.0 < $1.0 }.prefix(62).map(\.1)      // iPhone keeps 64 at most
+        var kept = Array(out.sorted { $0.0 < $1.0 }.prefix(61)); let daily = ["m", "e", "p", "pt", "f"].map { "shep-\($0)-" }
+        if far > 0 || out.count > 61, let d = kept.last(where: { x in daily.contains { x.1.identifier.hasPrefix($0) } })?.0, let next = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: d)) {
+            out = []; add("z", time(next, Remind.morning.at), "Open Bible to keep your reminders coming", "They’re set a few weeks at a time.", go: "dash"); kept += out
+        }
+        var l = kept.map(\.1)
         if Remind.church.on {
             let n = UNMutableNotificationContent(); n.title = "Who came to church?"; n.body = "Mark who came, who was absent and who had a good reason."; n.sound = .default; n.userInfo = ["go": "church"]; n.threadIdentifier = "shepherding"
             l.append(UNNotificationRequest(identifier: "shep-church", content: n, trigger: UNCalendarNotificationTrigger(dateMatching: DateComponents(hour: Remind.church.at / 60, minute: Remind.church.at % 60, weekday: 1), repeats: true)))

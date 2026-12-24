@@ -3,19 +3,27 @@
 
 import SwiftUI
 import AVFoundation
+import MediaPlayer
 
 // MARK: listen
+/// Reads aloud, and goes on when the phone is locked or you are in another app (App.plist allows it). The lock screen and
+/// headphones get play, pause, and back or on a verse.
 @Observable
 final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     var on = false          // reading (or paused)
     var paused = false
     var verse: Int? = nil   // the verse being read
-    @ObservationIgnored var onChapterEnd: (() -> Void)?
+    /// The chapter is finished: go to the next one and say whether there was one.
+    @ObservationIgnored var onChapterEnd: (() -> Bool)?
     @ObservationIgnored private let synth = AVSpeechSynthesizer()
     @ObservationIgnored private var map: [ObjectIdentifier: Int] = [:]
     @ObservationIgnored private var last: ObjectIdentifier?
     @ObservationIgnored private var verses: [(Int, String)] = []
     @ObservationIgnored private var rate: Double = 1
+    @ObservationIgnored private var title = ""
+    @ObservationIgnored private var version = ""
+    @ObservationIgnored private var cut = false          // stopped by a call or another app, so it may go on by itself afterwards
+    @ObservationIgnored private var wired = false
 
     override init() { super.init(); synth.delegate = self }
 
@@ -28,11 +36,12 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         } ?? AVSpeechSynthesisVoice(language: "en-GB")
     }()
 
-    func play(_ verses: [(Int, String)], from: Int = 1, rate: Double) {
-        stopSpeaking()
-        self.verses = verses; self.rate = rate
+    func play(_ verses: [(Int, String)], from: Int = 1, rate: Double, title: String? = nil, version: String? = nil) {
+        stopSpeaking(); wire()
+        self.verses = verses; self.rate = rate; if let title { self.title = title }; if let version { self.version = version }
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
         try? AVAudioSession.sharedInstance().setActive(true)
+        on = true; paused = false; cut = false
         let list = verses.filter { $0.0 >= from && !$0.1.isEmpty }
         guard !list.isEmpty else { finish(); return }
         for (n, t) in list {
@@ -43,29 +52,63 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
             map[ObjectIdentifier(u)] = n; last = ObjectIdentifier(u)
             synth.speak(u)
         }
-        on = true; paused = false
+        verse = list[0].0; tell()
     }
-    func toggle() {
-        if paused { synth.continueSpeaking(); paused = false } else { synth.pauseSpeaking(at: .word); paused = true }
+    func toggle() { paused ? resume() : pause() }
+    func pause() { guard on, !paused else { return }; synth.pauseSpeaking(at: .word); paused = true; tell() }
+    func resume() {
+        guard on, paused else { return }
+        try? AVAudioSession.sharedInstance().setActive(true)
+        paused = false; cut = false
+        if !synth.continueSpeaking(), let v = verse { play(verses, from: v, rate: rate) }        // it lost its place, after a long call for one
+        tell()
     }
     /// Start again from another verse (skip back or ahead).
     func jump(_ d: Int) {
-        guard let v = verse else { return }
+        guard on, let v = verse else { return }
         let n = max(1, v + d)
         play(verses, from: n, rate: rate)
     }
     func setRate(_ r: Double) { rate = r; if on, let v = verse { play(verses, from: v, rate: r) } }
-    func stop() { stopSpeaking(); on = false; paused = false; verse = nil; try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+    func stop() {
+        stopSpeaking(); on = false; paused = false; verse = nil; cut = false
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
     private func stopSpeaking() { map = [:]; last = nil; synth.stopSpeaking(at: .immediate) }
-    private func finish() { on = false; verse = nil; onChapterEnd?() }
+    private func finish() { verse = nil; if on, onChapterEnd?() != true { stop() } }
+
+    /// What the lock screen shows.
+    private func tell() {
+        let c = MPNowPlayingInfoCenter.default()
+        c.nowPlayingInfo = [MPMediaItemPropertyTitle: title, MPMediaItemPropertyArtist: verse.map { "Verse \($0) · \(version)" } ?? version, MPNowPlayingInfoPropertyPlaybackRate: paused ? 0.0 : 1.0]
+        c.playbackState = paused ? .paused : .playing
+    }
+    private func wire() {
+        if wired { return }; wired = true
+        let r = MPRemoteCommandCenter.shared()
+        func add(_ c: MPRemoteCommand, _ f: @escaping (Speaker) -> Void) { c.addTarget { [weak self] _ in guard let self, on else { return .noActionableNowPlayingItem }; DispatchQueue.main.async { f(self) }; return .success } }
+        add(r.playCommand) { $0.resume() }; add(r.pauseCommand) { $0.pause() }; add(r.togglePlayPauseCommand) { $0.toggle() }
+        add(r.nextTrackCommand) { $0.jump(1) }; add(r.previousTrackCommand) { $0.jump(-1) }
+        let n = NotificationCenter.default
+        n.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] x in
+            guard let self, on, let k = (x.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init) else { return }
+            if k == .began { if !paused { pause(); cut = true } }
+            else if cut, AVAudioSession.InterruptionOptions(rawValue: x.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0).contains(.shouldResume) { resume() }
+        }
+        // headphones pulled out: don't carry on out loud
+        n.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] x in
+            if (x.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { self?.pause() }
+        }
+    }
 
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didStart u: AVSpeechUtterance) {
         let id = ObjectIdentifier(u)
-        DispatchQueue.main.async { if let n = self.map[id] { self.verse = n } }
+        DispatchQueue.main.async { if let n = self.map[id] { self.verse = n; self.tell() } }
     }
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) {
         let id = ObjectIdentifier(u)
-        DispatchQueue.main.async { if id == self.last { self.map = [:]; self.finish() } }
+        DispatchQueue.main.async { if id == self.last { self.map = [:]; self.last = nil; self.finish() } }
     }
 }
 

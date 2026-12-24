@@ -13,7 +13,7 @@ enum BookText {
     static func bare(_ s: some StringProtocol) -> String { String(decoding: s.utf8.compactMap { $0 > 64 && $0 < 91 ? $0 + 32 : ($0 > 96 && $0 < 123) || ($0 > 47 && $0 < 58) ? $0 : nil }, as: UTF8.self) }
 
     private static let blocks: Set<String> = ["p", "div", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "td", "th", "table", "section", "article", "blockquote", "hr", "img", "dt", "dd", "dl", "pre", "figure", "body"]
-    private static let names: [String: String] = ["amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": " ", "rsquo": "'", "lsquo": "'", "ldquo": "“", "rdquo": "”", "mdash": "—", "ndash": "–", "hellip": "…", "eacute": "é", "egrave": "è", "shy": "", "copy": "©", "bull": "•", "middot": "·", "ensp": " ", "emsp": " ", "thinsp": " "]
+    static let names: [String: String] = ["amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": " ", "rsquo": "'", "lsquo": "'", "ldquo": "“", "rdquo": "”", "mdash": "—", "ndash": "–", "hellip": "…", "eacute": "é", "egrave": "è", "shy": "", "copy": "©", "bull": "•", "middot": "·", "ensp": " ", "emsp": " ", "thinsp": " "]
     /// A page's words: no tags, one space between words, plain apostrophes.
     static func plain(_ d: Data) -> Data {
         d.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Data in

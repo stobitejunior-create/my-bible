@@ -156,7 +156,8 @@ struct MenuSheet: View {
                     row("Full screen", "arrow.up.left.and.arrow.down.right", m.fullScreen ? "On" : "Off") { m.fullScreen.toggle(); dismiss() }
                 }
                 Section {
-                    row("iCloud Drive", "icloud", m.cloudOn ? "On" : "Off") { go(.icloud) }
+                    row("iCloud Drive", m.cloudTrouble == nil ? "icloud" : "exclamationmark.icloud", m.cloudTrouble != nil ? "Needs a look" : m.cloudOn ? "On" : "Off") { go(.icloud) }
+                    row("Backups", "clock.arrow.2.circlepath", "") { go(.backups) }
                     if m.syncOn { row("Sync", "arrow.triangle.2.circlepath", "On") { go(.sync) } }
                 } footer: { Text("iCloud Drive keeps your highlights, notes, bookmarks and Shepherding the same on your iPhone, iPad and Mac. Choose the same folder on each.") }
             }
@@ -357,7 +358,7 @@ struct CloudView: View {
                     } footer: { Text("Your highlights, notes, bookmarks and Shepherding are in “\(AppModel.cloudFile)” in this folder. Pick the same folder on your other devices.") }
                     Section {
                         Button("Save now") { Task { await m.cloudSync() } }
-                        Button("Pick another folder") { picking = true }
+                        Button(m.cloudLost ? "Choose the folder again" : "Pick another folder") { picking = true }
                         Button("Stop saving to iCloud", role: .destructive) { m.cloudOff() }
                     }
                 } else {

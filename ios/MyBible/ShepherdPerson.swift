@@ -267,7 +267,7 @@ struct PersonView: View {
                         Button { how = ""; answering = r } label: { Circle().strokeBorder(p.faint, lineWidth: 1.8).frame(width: 24, height: 24).contentShape(Rectangle().inset(by: -10)) }.buttonStyle(.plain).accessibilityLabel("Answered: \(r.text)")
                         VStack(alignment: .leading, spacing: 3) { Text(r.text).font(.system(size: 16.5)).foregroundStyle(p.ink); Text("Since \(Date(ms: r.made).ago)").font(.system(size: 12.5)).foregroundStyle(p.muted) }
                         Spacer(minLength: 0)
-                        Menu { Button { how = ""; answering = r } label: { Label("Answered", systemImage: "checkmark") }; Button(role: .destructive) { withAnimation { m.removeDoc("s-q-" + r.id) } } label: { Label("Delete", systemImage: "trash") } } label: { Image(systemName: "ellipsis").font(.system(size: 14, weight: .semibold)).foregroundStyle(p.faint).frame(width: 36, height: 26).contentShape(Rectangle()) }.accessibilityLabel("More")
+                        Menu { Button { how = ""; answering = r } label: { Label("Answered", systemImage: "checkmark") }; Button(role: .destructive) { m.delete("s-q-" + r.id, "Prayer request deleted") } label: { Label("Delete", systemImage: "trash") } } label: { Image(systemName: "ellipsis").font(.system(size: 14, weight: .semibold)).foregroundStyle(p.faint).frame(width: 36, height: 26).contentShape(Rectangle()) }.accessibilityLabel("More")
                     }
                 }
                 HStack(spacing: 10) {
@@ -282,7 +282,7 @@ struct PersonView: View {
                                 Image(systemName: "checkmark.circle.fill").font(.system(size: 22)).foregroundStyle(c)
                                 VStack(alignment: .leading, spacing: 3) { Text(r.text).font(.system(size: 16)).foregroundStyle(p.ink); if !r.how.isEmpty { Text(r.how).font(.system(size: 14)).foregroundStyle(p.muted) }; Text("Answered \(Date(ms: r.answered).ago)").font(.system(size: 12.5)).foregroundStyle(p.muted) }
                                 Spacer(minLength: 0)
-                                Menu { Button { var r = r; r.answered = 0; withAnimation { m.save(r) } } label: { Label("Still praying", systemImage: "arrow.uturn.backward") }; Button(role: .destructive) { withAnimation { m.removeDoc("s-q-" + r.id) } } label: { Label("Delete", systemImage: "trash") } } label: { Image(systemName: "ellipsis").font(.system(size: 14, weight: .semibold)).foregroundStyle(p.faint).frame(width: 36, height: 26).contentShape(Rectangle()) }.accessibilityLabel("More")
+                                Menu { Button { var r = r; r.answered = 0; withAnimation { m.save(r) } } label: { Label("Still praying", systemImage: "arrow.uturn.backward") }; Button(role: .destructive) { m.delete("s-q-" + r.id, "Prayer request deleted") } label: { Label("Delete", systemImage: "trash") } } label: { Image(systemName: "ellipsis").font(.system(size: 14, weight: .semibold)).foregroundStyle(p.faint).frame(width: 36, height: 26).contentShape(Rectangle()) }.accessibilityLabel("More")
                             }
                         }
                     }
@@ -408,7 +408,7 @@ struct PersonView: View {
             }
             .background(alignment: .topLeading) { if !last { Rectangle().fill(p.ink.opacity(0.1)).frame(width: 1.5).padding(.top, 40).padding(.bottom, 4).offset(x: 17) } }
             .contentShape(Rectangle())
-        }.buttonStyle(.plain).contextMenu { Button(role: .destructive) { withAnimation { m.removeDoc("s-l-" + l.id) } } label: { Label("Delete", systemImage: "trash") } }
+        }.buttonStyle(.plain).contextMenu { Button(role: .destructive) { m.delete("s-l-" + l.id, "Deleted from the history") } label: { Label("Delete", systemImage: "trash") } }
     }
 }
 

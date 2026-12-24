@@ -61,3 +61,4 @@ for (const f of fs.readdirSync(src).sort()) {
   console.log(`${abbr}: ${verses} verses, red letters in ${marked}`);
 }
 fs.writeFileSync(path.join(out, 'versions.json'), JSON.stringify(list));
+console.log('Now run: python3 ios/fix_letters.py   (mends lost apostrophes and hyphens)');

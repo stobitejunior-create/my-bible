@@ -618,6 +618,8 @@ final class Epub {
     let spine: [String]
     private var at: [String: Int] = [:], names: [String?] = []
     let toc: [(title: String, href: String, depth: Int)]
+    /// Copy-protected: its pages are scrambled, and only the app it came from can open it.
+    let locked: Bool
     init?(_ src: any BookSource) {
         self.src = src
         guard let c = src.text("META-INF/container.xml"), let opfPath = BookFiles.first(#"full-path="([^"]+)""#, c), let opf = src.text(opfPath) else { return nil }
@@ -645,16 +647,68 @@ final class Epub {
                 t.append((Epub.clean(g[0]), BookFiles.join(dir, g[1].removingPercentEncoding ?? g[1]), 0))
             }
         }
-        toc = t
         for (i, x) in spine.enumerated() where at[x] == nil { at[x] = i }
+        toc = Epub.mend(t, spine, at, src)
+        locked = Epub.scrambled(src, spine)
         // each chapter's name: its own entry in the contents, else the last one before it
         names = Array(repeating: nil, count: spine.count)
         for x in toc { if let i = spineIndex(x.href) { names[i] = x.title } }
         for i in names.indices.dropFirst() where names[i] == nil { names[i] = names[i - 1] }
     }
     static func clean(_ s: String) -> String {
-        s.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression).replacingOccurrences(of: "&amp;", with: "&").replacingOccurrences(of: "&#160;", with: " ")
-            .replacingOccurrences(of: "&nbsp;", with: " ").replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        letters(s.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)).replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+    }
+    private static let code = try! NSRegularExpression(pattern: "&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z]{2,10});")
+    /// The letters that codes like &#8217; and &quot; stand for. Some books have them coded twice (&amp;#8217;).
+    static func letters(_ s: String) -> String {
+        var s = s
+        for _ in 0..<2 where s.contains("&") {
+            var out = "", at = s.startIndex
+            for m in code.matches(in: s, range: NSRange(s.startIndex..., in: s)) {
+                guard let r = Range(m.range, in: s) else { continue }
+                let e = String(s[r].dropFirst().dropLast()), n = e.hasPrefix("#x") || e.hasPrefix("#X") ? UInt32(e.dropFirst(2), radix: 16) : e.hasPrefix("#") ? UInt32(e.dropFirst()) : nil
+                let c = e.hasPrefix("#") ? n.flatMap(Unicode.Scalar.init).map { $0.value == 160 ? " " : $0.value == 173 ? "" : String(Character($0)) } : e == "rsquo" ? "’" : e == "lsquo" ? "‘" : BookText.names[e]
+                out += s[at..<r.lowerBound] + (c ?? String(s[r])); at = r.upperBound
+            }
+            s = out + s[at...]
+        }
+        return s
+    }
+    /// Contents entries that point at a file that isn't one of the pages: books that were cut into smaller files, or put together
+    /// again, often keep the old names. Find where each one is now; what can't be found is left out.
+    private static func mend(_ t: [(String, String, Int)], _ spine: [String], _ at: [String: Int], _ src: any BookSource) -> [(title: String, href: String, depth: Int)] {
+        func file(_ h: String) -> String { h.components(separatedBy: "#")[0] }
+        guard t.contains(where: { at[file($0.1)] == nil }) else { return t.map { (title: $0.0, href: $0.1, depth: $0.2) } }
+        func tail(_ s: String) -> String { ((s.removingPercentEncoding ?? s) as NSString).lastPathComponent }
+        func stem(_ s: String) -> (name: String, n: Int) {       // "Book_split_003.html" is part 3 of "Book"
+            let b = (tail(s) as NSString).deletingPathExtension
+            guard let r = b.range(of: #"_split_\d+$"#, options: .regularExpression) else { return (b, 0) }
+            return (String(b[..<r.lowerBound]), Int(b[r].dropFirst(7)) ?? 0)
+        }
+        let parts = spine.map(stem); var text: [Int: String] = [:]
+        return t.compactMap { x in
+            let f = file(x.1), id = x.1.contains("#") ? x.1.components(separatedBy: "#").last ?? "" : ""
+            if at[f] != nil { return (title: x.0, href: x.1, depth: x.2) }
+            if let i = spine.firstIndex(where: { tail($0) == tail(f) }) { return (title: x.0, href: spine[i] + (id.isEmpty ? "" : "#" + id), depth: x.2) }
+            let s = stem(f), mine = parts.indices.filter { parts[$0].name == s.name }
+            if !id.isEmpty, let i = mine.first(where: { i in
+                if text[i] == nil { text[i] = src.text(spine[i]) ?? "" }
+                return text[i]!.contains("id=\"\(id)\"") || text[i]!.contains("name=\"\(id)\"")
+            }) { return (title: x.0, href: spine[i] + "#" + id, depth: x.2) }
+            return mine.first { parts[$0].n >= s.n }.map { (title: x.0, href: spine[$0], depth: x.2) }
+        }
+    }
+    /// Only fonts are often scrambled, which is no trouble, so look at the pages themselves.
+    private static func scrambled(_ src: any BookSource, _ spine: [String]) -> Bool {
+        guard let t = src.text("META-INF/encryption.xml") else { return false }
+        let names = Set(BookFiles.groups(#"URI\s*=\s*"([^"]+)""#, t).compactMap { $0.first.map { $0.removingPercentEncoding ?? $0 } })
+        let listed = spine.filter(names.contains); guard !listed.isEmpty else { return false }
+        let bad = listed.prefix(6).filter { p in
+            guard let d = src.data(p)?.prefix(600), !d.isEmpty else { return false }
+            if d.starts(with: [0xFF, 0xFE]) || d.starts(with: [0xFE, 0xFF]) { return false }
+            return d.filter { $0 < 32 && $0 != 9 && $0 != 10 && $0 != 13 }.count * 40 > d.count       // real pages have none of these
+        }
+        return bad.count * 2 > listed.prefix(6).count
     }
     func spineIndex(_ href: String) -> Int? {
         at[href.components(separatedBy: "#")[0]]

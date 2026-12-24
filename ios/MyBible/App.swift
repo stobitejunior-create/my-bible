@@ -21,7 +21,7 @@ struct MyBibleApp: App {
             if Mac.on, Shelf.shared.hasFolder { try? await Task.sleep(for: .seconds(8)); await Shelf.shared.scan(); await BookIndex.shared.refresh() } } }       // keep the words of new books ready to search
             .defaultSize(width: 1180, height: 820)
             .commands { Keys(m: model) }
-            .onChange(of: phase) { was, p in if p == .active { model.backUp(); model.newDay(); model.takeTicks(); model.remind(); Task { await model.syncNow(); await model.cloudSync() } } else { model.flush(); if was == .active { model.leftAt = Date() }; if Mac.on, p == .inactive { model.share() }; if p == .background { Wake.ask(); model.share(); Task { await model.cloudSync() } } } }
+            .onChange(of: phase) { was, p in if p == .active { model.backUp(); model.newDay(); model.takeTicks(); model.remind(); Task { await model.syncNow(); await model.cloudSync() } } else { model.flush(); if was == .active { model.leftAt = Date(); if Remind.read.on { Task { await model.setReading() } } }; if Mac.on, p == .inactive { model.share() }; if p == .background { Wake.ask(); model.share(); Task { await model.cloudSync() } } } }
         .backgroundTask(.appRefresh(Wake.id)) { await Wake.run() }
     }
 }

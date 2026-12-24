@@ -69,7 +69,7 @@ extension AppModel {
     func list(_ id: String) -> BookList? { BookList.ready.first { $0.id == id } ?? lists.own.first { $0.id == id } }
     /// The ones you fill by hand.
     var handLists: [BookList] { [BookList.ready[0]] + lists.own.filter { !$0.smart } }
-    func note(_ k: String, _ d: [String: Any]) { var d = d; d["t"] = now; rpos[k] = d; put("r-" + k, d); persist() }
+    func note(_ k: String, _ d: [String: Any]) { var d = d; d["t"] = now; rpos[k] = d; put("r-" + k, d); persist(); if k.hasPrefix("plan") { remindReading() } }
     func save(_ l: BookList) { note("list:" + l.id, l.dict) }
     func drop(_ l: BookList) { note("list:" + l.id, ["gone": true]) }
     func order(_ l: [BookList]) { for (i, x) in l.enumerated() where x.order != Double(i) { var x = x; x.order = Double(i); save(x) } }

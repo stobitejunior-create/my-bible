@@ -8,12 +8,14 @@ struct PlansView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var form: Sched?
     @State private var dropping: Sched?
+    @State private var refused = false
+    @Environment(\.openURL) private var openURL
     var body: some View {
         let l = m.plans.filter { !$0.done } + m.plans.filter(\.done)
         NavigationStack {
             ScrollView {
                 if l.isEmpty { empty } else {
-                    LazyVStack(spacing: 14) { ForEach(l) { s in PlanCard(s: s, go: { dismiss(); m.openPlan(s) }) { menu(s) } } }
+                    LazyVStack(spacing: 14) { reminder; ForEach(l) { s in PlanCard(s: s, go: { dismiss(); m.openPlan(s) }) { menu(s) } } }
                         .padding(.horizontal, 18).padding(.vertical, 16).frame(maxWidth: 640).frame(maxWidth: .infinity)
                 }
             }
@@ -28,6 +30,17 @@ struct PlansView: View {
                 Button("Delete", role: .destructive) { withAnimation { m.drop(s) } }
             } message: { s in Text("“\(s.called)” goes from all your devices. Your highlights and notes stay.") }
         }.tint(p.accent)
+    }
+    private var reminder: some View {
+        VStack(spacing: 12) {
+            RemindRow(r: .read, refused: $refused)
+            if refused {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Notifications are off for Bible in Settings.").font(.system(size: 14)).foregroundStyle(p.ink)
+                    Button("Open Settings") { if let u = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(u) } }.font(.system(size: 14, weight: .semibold))
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 37)
+            }
+        }.padding(.horizontal, 18).padding(.vertical, 14).pane(p, RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
     @ViewBuilder private func menu(_ s: Sched) -> some View {
         Button { form = s } label: { Label("Change", systemImage: "slider.horizontal.3") }

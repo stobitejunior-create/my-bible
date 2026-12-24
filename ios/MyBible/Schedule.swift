@@ -135,6 +135,14 @@ extension Sched {
         let n = sheets(t - pos, per: per)
         return pdf ? "Today: up to page \(Int(t.rounded(.up)))" : "Today: about \(n) \(n == 1 ? "page" : "pages")"
     }
+    /// Today's share is done or, if you read whenever you like or are past the date, you have read today.
+    func readToday(_ now: Date = Date()) -> Bool { done || todayDone(now) || ((pace == .free || late(now)) && at.day == Self.day(now) && pos > at.from) }
+    /// What a reminder on that day says: "Genesis 4 to 6", "Morning reading: Genesis 4 to 6", "The Holy Spirit: about 10 pages".
+    func nudge(_ now: Date) -> String {
+        var s = late(now) ? "" : (today(now) ?? "").replacingOccurrences(of: "Today: ", with: "")
+        if s.isEmpty { let here = say(at); s = here.isEmpty ? (begun ? "carry on" : "start") : (begun ? "carry on from " : "start at ") + here }
+        return bible && name.isEmpty ? s.capitalizedFirst : called + ": " + s
+    }
     /// What the pace comes to: when it will be finished, or how much that is a day.
     func outlook(_ now: Date = Date()) -> String {
         let left = max(0, end - pos), what = bible ? "chapter" : "page"

@@ -298,6 +298,8 @@ final class AppModel {
         placeTask = Task { @MainActor in try? await Task.sleep(for: .seconds(3)); if !Task.isCancelled { self.put("r-" + key, d) } }
     }
     @ObservationIgnored var remindTask: Task<Void, Never>?
+    @ObservationIgnored var readTask: Task<Void, Never>?
+    @ObservationIgnored var readRun = 0
     @ObservationIgnored private var placeTask: Task<Void, Never>?
     /// One synced document (for the covers the Mac shares as "cv-<key>").
     func doc(_ id: String) async -> [String: Any]? {

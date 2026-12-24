@@ -7,16 +7,17 @@ import BackgroundTasks
 
 /// What you can be reminded of. Each is off until you turn it on; times are minutes after midnight.
 enum Remind: String, CaseIterable, Identifiable {
-    case morning = "remindFollow", evening = "remindLate", pray = "remindPray", visit = "remindVisit", birthday = "remindBirth", church = "remindChurch", badge = "remindBadge"
+    case morning = "remindFollow", evening = "remindLate", pray = "remindPray", visit = "remindVisit", birthday = "remindBirth", church = "remindChurch", badge = "remindBadge", read = "remindRead"
     var id: String { rawValue }
-    var name: String { switch self { case .morning: "What’s due each morning"; case .evening: "What’s still not done"; case .pray: "Time to pray"; case .visit: "An hour before a planned visit"; case .birthday: "Birthdays"; case .church: "Mark who came to church"; case .badge: "Number on the app icon" } }
-    var icon: String { switch self { case .morning: "sun.max.fill"; case .evening: "moon.fill"; case .pray: "heart.fill"; case .visit: "house.fill"; case .birthday: "gift.fill"; case .church: "building.columns.fill"; case .badge: "app.badge.fill" } }
-    var note: String { switch self { case .morning: "Follow-ups and visits for today and past due"; case .evening: "Only if something is left"; case .pray: "Names who to pray for"; case .visit: ""; case .birthday: "In the morning, on the day"; case .church: "Every Sunday"; case .badge: "How many are due today or past due" } }
+    var name: String { switch self { case .morning: "What’s due each morning"; case .evening: "What’s still not done"; case .pray: "Time to pray"; case .visit: "An hour before a planned visit"; case .birthday: "Birthdays"; case .church: "Mark who came to church"; case .badge: "Number on the app icon"; case .read: "Daily reading reminder" } }
+    var icon: String { switch self { case .morning: "sun.max.fill"; case .evening: "moon.fill"; case .pray: "heart.fill"; case .visit: "house.fill"; case .birthday: "gift.fill"; case .church: "building.columns.fill"; case .badge: "app.badge.fill"; case .read: "book.fill" } }
+    var note: String { switch self { case .morning: "Follow-ups and visits for today and past due"; case .evening: "Only if something is left"; case .pray: "Names who to pray for"; case .visit: ""; case .birthday: "In the morning, on the day"; case .church: "Every Sunday"; case .badge: "How many are due today or past due"; case .read: "For your reading schedules, unless you’ve done the day’s reading" } }
     /// When it comes, if you can choose.
-    var usual: Int? { switch self { case .morning: 540; case .evening: 1200; case .pray: 360; case .church: 840; default: nil } }
+    var usual: Int? { switch self { case .morning: 540; case .evening: 1200; case .pray: 360; case .church: 840; case .read: 1140; default: nil } }
     var on: Bool { get { UserDefaults.standard.bool(forKey: rawValue) } nonmutating set { UserDefaults.standard.set(newValue, forKey: rawValue) } }
     var at: Int { get { UserDefaults.standard.object(forKey: rawValue + "At") as? Int ?? usual ?? 540 } nonmutating set { UserDefaults.standard.set(newValue, forKey: rawValue + "At") } }
-    static var any: Bool { allCases.contains { $0.on } }
+    /// Any of Shepherding's.
+    static var any: Bool { allCases.contains { $0 != .read && $0.on } }
     static func allow() async -> Bool { (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) == true }
 }
 
@@ -39,12 +40,17 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate {
         let done = UNNotificationAction(identifier: "done", title: "Done", options: [], icon: UNNotificationActionIcon(systemImageName: "checkmark")), later = UNNotificationAction(identifier: "later", title: "Move to tomorrow", options: [], icon: UNNotificationActionIcon(systemImageName: "arrow.right"))
         c.setNotificationCategories([UNNotificationCategory(identifier: "job", actions: [done, later], intentIdentifiers: [])])
     }
-    func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification) async -> UNNotificationPresentationOptions { [.banner, .list, .sound] }
+    @MainActor func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification) async -> UNNotificationPresentationOptions {
+        let m = AppModel.shared
+        if n.request.identifier.hasPrefix("plan-"), (m.tab == .bible && m.planFollowed) || m.plans.contains(where: { !$0.bible && $0.key == m.bookOpen }) { return [] }      // you are reading for it now
+        return [.banner, .list, .sound]
+    }
     @MainActor func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse) async {
         let m = AppModel.shared, i = r.notification.request.content.userInfo, pid = i["pid"] as? String ?? "", duty = (i["duty"] as? String).flatMap(Duty.init)
         switch r.actionIdentifier {
         case "done": if let duty, let x = m.flock.person(pid), m.flock.today(x, duty) == nil { m.tick(pid, duty) }; await m.schedule()
         case "later": if let duty { m.move(pid, duty, days: 1) }; await m.schedule()
+        case UNNotificationDefaultActionIdentifier where i["plan"] != nil: m.openReminded(i["plan"] as? String ?? "")
         case UNNotificationDefaultActionIdentifier: m.openShepherd(i["go"] as? String ?? (pid.isEmpty ? "dash" : "person/" + pid))
         default: break
         }
@@ -72,9 +78,52 @@ extension AppModel {
         if Remind.badge.on { try? await c.setBadgeCount(flock.jobs.filter { $0.due <= Date() }.count) } else { try? await c.setBadgeCount(0) }
         c.removePendingNotificationRequests(withIdentifiers: await c.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix("shep-") })
         for r in l { try? await c.add(r) }
+        await setReading()
     }
+
+    // MARK: the reading reminder
+    /// Your place or a schedule changed: set the reading reminder again, once you have stopped for a moment.
+    func remindReading() {
+        guard Remind.read.on else { return }
+        readTask?.cancel(); readTask = Task { @MainActor in try? await Task.sleep(for: .seconds(2)); if !Task.isCancelled { await setReading() } }
+    }
+    @MainActor func setReading() async {
+        readRun += 1; let run = readRun, c = UNUserNotificationCenter.current(), l = readingNotices(), ids = Set(l.map(\.identifier))
+        let old = await c.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix("plan-") && !ids.contains($0) }
+        guard run == readRun else { return }
+        c.removePendingNotificationRequests(withIdentifiers: old)
+        for r in l { guard run == readRun else { return }; try? await c.add(r) }
+    }
+    /// One for each day of the week, coming round every week, so they never run out. If today's reading is done, today's day of the
+    /// week is set for next week instead. What it says is right until you read again, and then they are all set again.
+    func readingNotices(_ now: Date = Date()) -> [UNNotificationRequest] {
+        let cal = Calendar.current, l = plans.filter { !$0.done }, at = Remind.read.at
+        guard Remind.read.on, !l.isEmpty else { return [] }
+        return (0..<7).compactMap { i in
+            guard var d = cal.date(byAdding: .day, value: i, to: cal.startOfDay(for: now)), var t = cal.date(bySettingHour: at / 60, minute: at % 60, second: 0, of: d) else { return nil }
+            var left = l, once = false
+            if i == 0 {
+                left = l.filter { !$0.readToday(now) }; once = left.isEmpty && t > now
+                if once || t <= now { d = cal.date(byAdding: .day, value: 7, to: d) ?? d; t = cal.date(bySettingHour: at / 60, minute: at % 60, second: 0, of: d) ?? t; left = l }
+            }
+            left.sort { ($0.at.t, $0.made) > ($1.at.t, $1.made) }
+            let n = UNMutableNotificationContent(); n.title = "Time to read"; n.sound = .default; n.threadIdentifier = "reading"
+            n.body = left.prefix(3).map { $0.nudge(d) }.joined(separator: "\n") + (left.count > 3 ? "\nand \(left.count - 3) more" : "")
+            n.userInfo = ["plan": left.count == 1 ? left[0].id : ""]
+            let when = once ? cal.dateComponents([.year, .month, .day, .hour, .minute], from: t) : DateComponents(hour: at / 60, minute: at % 60, weekday: cal.component(.weekday, from: d))
+            return UNNotificationRequest(identifier: "plan-\(cal.component(.weekday, from: d))", content: n, trigger: UNCalendarNotificationTrigger(dateMatching: when, repeats: !once))
+        }
+    }
+    /// You tapped it: carry on reading, or choose which on the Today page.
+    @MainActor func openReminded(_ id: String) {
+        sentAt = Date()
+        if let s = plan(id), !s.done, s.bible || bookNow(s.key, s.file) != nil { openPlan(s) } else { closeAll += 1; tab = .today }
+    }
+
+    // MARK: Shepherding's
     func notices(_ now: Date = Date()) -> [UNNotificationRequest] {
         let cal = Calendar.current, f = flock, today = cal.startOfDay(for: now), work = f.jobs.filter { $0.duty != .pray }, prayers = f.jobs.filter { $0.duty == .pray }
+        let room = Remind.read.on ? 7 : 0            // kept for the reading reminder
         var out: [(Date, UNNotificationRequest)] = []
         func add(_ id: String, _ at: Date, _ title: String, _ body: String, badge: Int? = nil, job: Job? = nil, go: String? = nil) {
             guard at > now else { return }
@@ -92,7 +141,7 @@ extension AppModel {
         var far = 0
         for i in 0..<60 {
             guard let d = cal.date(byAdding: .day, value: i, to: today), far < 16 else { break }
-            if out.count >= 38 || i >= 10 {
+            if out.count >= 38 - room || i >= 10 {
                 let due = work.filter { $0.due <= d }, pray = prayers.filter { $0.due <= d }
                 guard let r = [Remind.morning, .evening, .pray].first(where: { $0.on && !($0 == .pray ? pray : due).isEmpty }) else { continue }
                 let n = due.count; far += 1
@@ -125,8 +174,8 @@ extension AppModel {
         if Remind.birthday.on {
             for (x, b) in f.here.compactMap({ x in Birthday.next(x.birthday).map { (x, $0) } }).sorted(by: { $0.1 < $1.1 }).prefix(8) { add("b-" + x.id, time(b, Remind.morning.at), "\(x.name)’s birthday", "Send \(x.first) a message today", go: "person/" + x.id) }
         }
-        var kept = Array(out.sorted { $0.0 < $1.0 }.prefix(61)); let daily = ["m", "e", "p", "pt", "f"].map { "shep-\($0)-" }
-        if far > 0 || out.count > 61, let d = kept.last(where: { x in daily.contains { x.1.identifier.hasPrefix($0) } })?.0, let next = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: d)) {
+        var kept = Array(out.sorted { $0.0 < $1.0 }.prefix(61 - room)); let daily = ["m", "e", "p", "pt", "f"].map { "shep-\($0)-" }
+        if far > 0 || out.count > 61 - room, let d = kept.last(where: { x in daily.contains { x.1.identifier.hasPrefix($0) } })?.0, let next = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: d)) {
             out = []; add("z", time(next, Remind.morning.at), "Open Bible to keep your reminders coming", "They’re set a few weeks at a time.", go: "dash"); kept += out
         }
         var l = kept.map(\.1)
@@ -179,16 +228,15 @@ struct NotifySheet: View {
     @Environment(\.palette) private var p
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
-    @State private var on = Set(Remind.allCases.filter(\.on))
-    @State private var at = Dictionary(uniqueKeysWithValues: Remind.allCases.map { ($0, $0.at) })
     @State private var refused = false
     @State private var sent = false
     var body: some View {
         NavigationStack {
             Form {
                 if refused { Section { Text("Notifications are off for Bible in the iPhone’s Settings.").foregroundStyle(p.ink); Button("Open Settings") { if let u = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(u) } } }.listRowBackground(p.pane) }
-                Section { ForEach([Remind.morning, .evening, .pray]) { row($0) } }.listRowBackground(p.pane)
-                Section { ForEach([Remind.visit, .birthday, .church, .badge]) { row($0) } }.listRowBackground(p.pane)
+                Section { ForEach([Remind.morning, .evening, .pray]) { RemindRow(r: $0, refused: $refused) } }.listRowBackground(p.pane)
+                Section { ForEach([Remind.visit, .birthday, .church, .badge]) { RemindRow(r: $0, refused: $refused) } }.listRowBackground(p.pane)
+                Section { RemindRow(r: .read, refused: $refused) }.listRowBackground(p.pane)
                 Section { Button(sent ? "Coming in 5 seconds" : "Send me a test") { test() }.disabled(sent) } footer: { Text("Hold a notification about one person to tick it off or move it to tomorrow.") }.listRowBackground(p.pane)
             }
             .scrollContentBackground(.hidden).background(GlassBack())
@@ -196,21 +244,6 @@ struct NotifySheet: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .task { refused = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .denied }
         }.tint(p.accent)
-    }
-    @ViewBuilder private func row(_ r: Remind) -> some View {
-        Toggle(isOn: Binding(get: { on.contains(r) }, set: { set(r, $0) }).animation()) {
-            HStack(spacing: 13) { Image(systemName: r.icon).font(.system(size: 15)).foregroundStyle(p.accent).frame(width: 24); VStack(alignment: .leading, spacing: 2) { Text(r.name).foregroundStyle(p.ink); if !r.note.isEmpty { Text(r.note).font(.system(size: 13)).foregroundStyle(p.muted) } } }
-        }
-        if r.usual != nil, on.contains(r) {
-            DatePicker("At", selection: Binding(get: { let t = at[r] ?? 540; return Calendar.current.date(bySettingHour: t / 60, minute: t % 60, second: 0, of: Date()) ?? Date() },
-                                                set: { let c = Calendar.current.dateComponents([.hour, .minute], from: $0); r.at = (c.hour ?? 9) * 60 + (c.minute ?? 0); at[r] = r.at; m.remind() }), displayedComponents: .hourAndMinute).padding(.leading, 37)
-        }
-    }
-    private func set(_ r: Remind, _ v: Bool) {
-        if v { on.insert(r) } else { on.remove(r) }
-        r.on = v
-        guard v else { m.remind(); return }
-        Task { @MainActor in if await Remind.allow() { refused = false; m.remind() } else { refused = true; withAnimation { _ = on.remove(r) }; r.on = false } }
     }
     private func test() {
         Task { @MainActor in
@@ -221,5 +254,29 @@ struct NotifySheet: View {
             try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "test", content: n, trigger: UNTimeIntervalNotificationTrigger(timeInterval: 5, repeats: false)))
             sent = true; try? await Task.sleep(for: .seconds(6)); sent = false
         }
+    }
+}
+
+/// A switch for one kind of notification, and when it comes.
+struct RemindRow: View {
+    @Environment(AppModel.self) private var m
+    @Environment(\.palette) private var p
+    let r: Remind; @Binding var refused: Bool
+    @State private var on: Bool
+    @State private var at: Int
+    init(r: Remind, refused: Binding<Bool>) { self.r = r; _refused = refused; _on = State(initialValue: r.on); _at = State(initialValue: r.at) }
+    var body: some View {
+        Toggle(isOn: Binding(get: { on }, set: { set($0) }).animation()) {
+            HStack(spacing: 13) { Image(systemName: r.icon).font(.system(size: 15)).foregroundStyle(p.accent).frame(width: 24); VStack(alignment: .leading, spacing: 2) { Text(r.name).foregroundStyle(p.ink); if !r.note.isEmpty { Text(r.note).font(.system(size: 13)).foregroundStyle(p.muted) } } }
+        }
+        if r.usual != nil, on {
+            DatePicker("At", selection: Binding(get: { Calendar.current.date(bySettingHour: at / 60, minute: at % 60, second: 0, of: Date()) ?? Date() },
+                                                set: { let c = Calendar.current.dateComponents([.hour, .minute], from: $0); r.at = (c.hour ?? 9) * 60 + (c.minute ?? 0); at = r.at; m.remind() }), displayedComponents: .hourAndMinute).foregroundStyle(p.ink).padding(.leading, 37)
+        }
+    }
+    private func set(_ v: Bool) {
+        on = v; r.on = v
+        guard v else { m.remind(); return }
+        Task { @MainActor in if await Remind.allow() { refused = false; m.remind() } else { refused = true; withAnimation { on = false }; r.on = false } }
     }
 }

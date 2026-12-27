@@ -90,10 +90,12 @@ struct BookPage: View {
     @State private var planning: Sched?
     @State private var more = false
     @State private var away = false        // still in iCloud
-    private var copies: [Book] { Shelf.shared.copies(book) }
+    @State private var asking = false        // which copy to read
+    private var copies: [Book] { Shelf.shared.versions(book, m) }
     private var here: Book { Shelf.shared.front(book) }       // the copy that stands on the shelf
     /// The author's books, this one too: the arrow keys go through them.
     private var shelf: [Book] { book.author.isEmpty ? [here] : Shelf.shared.byAuthor.first { $0.name == book.author }?.books ?? [here] }
+    private var tongues: [String] { copies.map(\.tongue).reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }
     private var others: [Book] { shelf.filter { $0.id != here.id } }
     var body: some View {
         GeometryReader { g in
@@ -125,7 +127,7 @@ struct BookPage: View {
         .task(id: book.id) {
             about = nil; failed = false; away = false; more = false
             // on a phone or iPad, looking at a book doesn't download it
-            guard let b = copies.first(where: { Shelf.shared.isLocal($0) }) ?? (Mac.on ? book : nil) else { away = true; return }
+            guard let b = copies.first(where: { Shelf.shared.isLocal($0) }) ?? (Mac.on ? here : nil) else { away = true; return }
             guard let s = await Shelf.shared.open(b) else { if !Task.isCancelled { failed = true }; return }
             if Task.isCancelled { return }
             Shelf.shared.noteCover(b, s)
@@ -135,16 +137,15 @@ struct BookPage: View {
     }
     private func cover(_ w: CGFloat) -> some View {
         VStack(spacing: 26) {
-            Button { read(Shelf.shared.last(book, m)) } label: {
-                StandingBook(book: book, corner: 6).id(book.id + (about == nil ? "" : "+")).frame(width: w)
+            Button { start() } label: {
+                StandingBook(book: here, corner: 6).id(book.id + (about == nil ? "" : "+")).frame(width: w)
                     .background { Circle().fill(p.ink.opacity(0.05)).frame(width: w * 1.3, height: w * 1.3) }
             }.buttonStyle(.plain).accessibilityLabel("Read \(book.title)")
             let l = copies, last = Shelf.shared.last(book, m)
             VStack(spacing: 10) {
-                ForEach(l) { c in
-                    let b = Button { read(c) } label: { Text(say(c, l)).lineLimit(1).fixedSize() }.buttonStyle(PillStyle(p: p, primary: c == last))
-                    if c == last { b.keyboardShortcut(.defaultAction) } else { b }
-                }
+                Button { start() } label: { Text(say(last)).lineLimit(1).fixedSize() }.buttonStyle(PillStyle(p: p, primary: true)).keyboardShortcut(.defaultAction)
+                    .confirmationDialog("Which one would you like to read?", isPresented: $asking, titleVisibility: .visible) { ForEach(l) { c in Button(c.label(l)) { read(c) } } }
+                if l.count > 1 { versions(l, last).padding(.vertical, 8) }
                 let done = m.finished(book)
                 Button { UISelectionFeedbackGenerator().selectionChanged(); m.finish(book, !done) } label: {
                     Label(done ? "Finished" : "Mark as finished", systemImage: done ? "checkmark.circle.fill" : "circle").lineLimit(1).fixedSize()
@@ -158,12 +159,32 @@ struct BookPage: View {
             }
         }.padding(.horizontal, w * 0.15)
     }
-    private func say(_ c: Book, _ l: [Book]) -> String {
-        let pct = m.rpos[c.key]?["pct"] as? Double, name = l.count > 1 ? " " + c.label(l) : ""
-        return pct.map { $0 > 0.995 && m.finished(c) ? "Read\(name) again" : "Continue\(name)" + ($0 < 0.01 ? "" : " · \(min(99, Int($0 * 100)))%") } ?? "Read\(name)"
+    /// Carry on with the copy you were reading; if you haven't started any, ask which.
+    private func start() { let l = copies; if l.count > 1, !l.contains(where: { m.rpos[$0.key] != nil }) { asking = true } else { read(Shelf.shared.last(book, m)) } }
+    private func say(_ c: Book) -> String { (m.rpos[c.key]?["pct"] as? Double).map { $0 > 0.995 && m.finished(c) ? "Read again" : "Continue" + ($0 < 0.01 ? "" : " · \(min(99, Int($0 * 100)))%") } ?? "Read" }
+    /// Every copy: its language, its edition, EPUB or PDF, and how far you are in it.
+    private func versions(_ l: [Book], _ last: Book) -> some View {
+        let started = m.rpos[last.key] != nil
+        return VStack(spacing: 0) {
+            ForEach(l) { c in
+                let w = c.parts(l), pct = m.rpos[c.key]?["pct"] as? Double, twin = l.contains { $0 != c && $0.kind == c.kind && $0.tongue == c.tongue && Copies.edition($0) == Copies.edition(c) }, place = twin ? Copies.place(c) : ""
+                if c != l[0] { Rectangle().fill(p.line).frame(height: 0.7).padding(.leading, 16) }
+                Button { read(c) } label: {
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 6) { Text(w[0]).fontWeight(.semibold).foregroundStyle(p.ink); if w.count > 1 { Text(w.dropFirst().joined(separator: " · ")).foregroundStyle(p.muted) } }.font(.system(size: 14))
+                            if !place.isEmpty { Text(place).font(.system(size: 11.5)).foregroundStyle(p.muted) }
+                        }.lineLimit(1).minimumScaleFactor(0.8)
+                        Spacer(minLength: 4)
+                        if let pct { Text(pct > 0.995 ? "Read" : "\(max(1, Int(pct * 100)))%").font(.system(size: 13, weight: .medium)).monospacedDigit().foregroundStyle(started && c == last ? p.accent : p.muted) }
+                        Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(p.faint)
+                    }.padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: 46).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("Read \(c.label(l))")
+            }
+        }.pane(p, RoundedRectangle(cornerRadius: 16, style: .continuous)).frame(width: 290)
     }
     private var words: some View {
-        let parts = book.title.components(separatedBy: ": ")
+        let parts = here.title.components(separatedBy: ": ")
         return VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(parts[0]).font(.system(size: 34, weight: .bold, design: .serif)).foregroundStyle(p.ink).fixedSize(horizontal: false, vertical: true)
@@ -181,7 +202,7 @@ struct BookPage: View {
                 Rectangle().fill(p.line).frame(height: 1).padding(.vertical, 6)
                 LazyVGrid(columns: [GridItem(.flexible(), alignment: .topLeading), GridItem(.flexible(), alignment: .topLeading)], alignment: .leading, spacing: 14) {
                     ForEach(a.facts, id: \.0) { f in
-                        HStack(alignment: .firstTextBaseline, spacing: 10) { Text(f.0).fontWeight(.semibold).foregroundStyle(p.ink).frame(width: 74, alignment: .leading); Text(f.0 == "Format" && Set(copies.map(\.kind)).count > 1 ? "EPUB and PDF" : f.1).foregroundStyle(p.muted).textSelection(.enabled) }.font(.system(size: 13))
+                        HStack(alignment: .firstTextBaseline, spacing: 10) { Text(f.0).fontWeight(.semibold).foregroundStyle(p.ink).frame(width: 74, alignment: .leading); Text(f.0 == "Format" && Set(copies.map(\.kind)).count > 1 ? "EPUB and PDF" : f.0 == "Language" && tongues.count > 1 ? tongues.joined(separator: ", ") : f.1).foregroundStyle(p.muted).textSelection(.enabled) }.font(.system(size: 13))
                     }
                 }
             } else if away { Text("This book is in iCloud. It downloads when you open it.").font(.system(size: 14)).foregroundStyle(p.muted) }

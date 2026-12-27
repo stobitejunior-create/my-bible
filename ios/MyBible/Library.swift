@@ -9,19 +9,17 @@ import PDFKit
 import WebKit
 
 struct Book: Identifiable, Hashable {
-    let id: String; let rel: String; let title: String; let author: String; let kind: String; let file: String; let dir: Bool; let added: Double
+    let id: String; let rel: String; let title: String; let author: String; let kind: String; let file: String; let dir: Bool; let added: Double; let size: Int
     let key: String       // what the Mac app and phone site call this book's reading place and cover
     var hue: Double { Double((Int(BookFiles.jsHash(title + author).suffix(4), radix: 36) ?? 0) % 360) / 360 }
-    /// "EPUB" or "PDF", with a number when there are two of the same.
-    func label(_ all: [Book]) -> String { let same = all.filter { $0.kind == kind }; return kind.uppercased() + (same.count > 1 ? " \((same.firstIndex(of: self) ?? 0) + 1)" : "") }
-    var dict: [String: Any] { ["id": id, "r": rel, "t": title, "a": author, "k": kind, "f": file, "d": dir, "ad": added, "ky": key] }
-    init(id: String, rel: String, title: String, author: String, kind: String, file: String, dir: Bool, added: Double, key: String? = nil) {
+    var dict: [String: Any] { ["id": id, "r": rel, "t": title, "a": author, "k": kind, "f": file, "d": dir, "ad": added, "ky": key, "sz": size] }
+    init(id: String, rel: String, title: String, author: String, kind: String, file: String, dir: Bool, added: Double, size: Int = 0, key: String? = nil) {
         self.key = key ?? BookFiles.jsHash(BookFiles.normT(file) + "|" + (kind == "pdf" ? "pdf" : "book"))
-        self.id = id; self.rel = rel; self.title = title; self.author = author; self.kind = kind; self.file = file; self.dir = dir; self.added = added
+        self.id = id; self.rel = rel; self.title = title; self.author = author; self.kind = kind; self.file = file; self.dir = dir; self.added = added; self.size = size
     }
     init?(_ d: [String: Any]) {
         guard let id = d["id"] as? String, let r = d["r"] as? String else { return nil }
-        self.init(id: id, rel: r, title: d["t"] as? String ?? "", author: d["a"] as? String ?? "", kind: d["k"] as? String ?? "epub", file: d["f"] as? String ?? "", dir: d["d"] as? Bool ?? false, added: d["ad"] as? Double ?? 0, key: d["ky"] as? String)
+        self.init(id: id, rel: r, title: d["t"] as? String ?? "", author: d["a"] as? String ?? "", kind: d["k"] as? String ?? "epub", file: d["f"] as? String ?? "", dir: d["d"] as? Bool ?? false, added: d["ad"] as? Double ?? 0, size: d["sz"] as? Int ?? 0, key: d["ky"] as? String)
     }
 }
 
@@ -33,44 +31,23 @@ final class Shelf {
     private(set) var byAuthor: [(name: String, books: [Book])] = []
     private(set) var newest: [Book] = []
     private(set) var byKey: [String: Book] = [:]
-    /// Every copy of a book (EPUB, PDF, a second file) by any copy's id. The lists show one of them: an EPUB if there is one.
+    /// One copy of each book in each language, for searching inside them.
+    private(set) var toSearch: [Book] = []
+    /// Every copy of a book (EPUB, PDF, another edition or language) by any copy's id. The lists show one of them: see Copies.swift.
     private(set) var sets: [String: [Book]] = [:]
     func copies(_ b: Book) -> [Book] { sets[b.id] ?? [b] }
+    /// The copies to choose from, without two files that are the same. The one you have been reading stays.
+    func versions(_ b: Book, _ m: AppModel) -> [Book] { let l = copies(b); return l.count < 2 ? l : Copies.apart(l.filter { m.rpos[$0.key] != nil } + l).sorted { l.firstIndex(of: $0)! < l.firstIndex(of: $1)! } }
     /// Came in during the last month.
     func isNew(_ b: Book) -> Bool { (copies(b).map(\.added).max() ?? 0) > Date().timeIntervalSince1970 - 30 * 86400 }
     func front(_ b: Book) -> Book { sets[b.id]?.first ?? b }
     /// The copy you read last, or the first one.
     func last(_ b: Book, _ m: AppModel) -> Book { copies(b).filter { m.rpos[$0.key] != nil }.max { ShepDoc.num(m.rpos[$0.key]?["t"]) < ShepDoc.num(m.rpos[$1.key]?["t"]) } ?? front(b) }
-    /// Copies of one book: the same author and title, or the same title where only one has a subtitle.
-    static func together(_ books: [Book]) -> [[Book]] {
-        func plain(_ s: String) -> String {
-            let w = s.lowercased().replacingOccurrences(of: "&", with: " and ").replacingOccurrences(of: "’", with: "").replacingOccurrences(of: "'", with: "")
-            var l = w.split { !$0.isLetter && !$0.isNumber }.map(String.init)
-            if let y = l.last, w.hasSuffix("(\(y))"), y.count == 4, Int(y) != nil { l.removeLast() }      // "(2006)"
-            if l.count > 1, ["the", "a", "an"].contains(l[0]) { l.removeFirst() }
-            return l.joined(separator: " ")
-        }
-        /// Folders that mean a different book under the same name: another language, a short edition, old and new papers.
-        func apart(_ rel: String) -> String {
-            rel.lowercased().split(separator: "/").dropLast().filter { f in ["french", "spanish", "chinese", "portuguese", "german", "italian", "dutch", "russian", "arabic", "swahili", "twi", "korean", "old", "new"].contains(String(f)) || f.contains(" mini") }.joined(separator: "/")
-        }
-        var out: [[Book]] = []
-        var groups: [String: [(sub: String, book: Book)]] = [:]
-        for b in books {
-            let cut = b.title.range(of: ": "), main = plain(cut.map { String(b.title[..<$0.lowerBound]) } ?? b.title)
-            if main.isEmpty { out.append([b]); continue }
-            groups[b.author + "|" + main + "|" + apart(b.rel), default: []].append((cut.map { plain(String(b.title[$0.upperBound...])) } ?? "", b))
-        }
-        for g in groups.values {
-            let subs = Set(g.map(\.sub)).subtracting([""])
-            if subs.count < 2 { out.append(g.map(\.book)) } else { out += Dictionary(grouping: g, by: \.sub).values.map { $0.map(\.book) } }
-        }
-        return out.map { $0.sorted { $0.kind != $1.kind ? $0.kind == "epub" : $0.title.count != $1.title.count ? $0.title.count > $1.title.count : $0.rel < $1.rel } }
-    }
     private func order() {
         byKey = Dictionary(books.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
-        let all = Self.together(books)
+        let all = Copies.together(books)
         sets = [:]; for g in all where g.count > 1 { for b in g { sets[b.id] = g } }
+        toSearch = all.flatMap { g in var t = Set<String>(); return g.count == 1 ? g : g.filter { t.insert($0.tongue).inserted } }
         let heads = Set(all.map { $0[0].id }), books = books.filter { heads.contains($0.id) }
         byTitle = books.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         newest = books.map { b in (b, copies(b).map(\.added).max() ?? 0) }.sorted { $0.1 > $1.1 }.map(\.0)
@@ -128,7 +105,7 @@ final class Shelf {
             var out: [Book] = []
             var err: NSError?
             NSFileCoordinator().coordinate(readingItemAt: root, options: [.withoutChanges], error: &err) { root in
-                let keys: [URLResourceKey] = [.isDirectoryKey, .creationDateKey]
+                let keys: [URLResourceKey] = [.isDirectoryKey, .creationDateKey, .fileSizeKey]
                 guard let e = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys, options: []) else { return }
                 for case let u0 as URL in e {
                     var name = u0.lastPathComponent, u = u0
@@ -143,7 +120,7 @@ final class Shelf {
                     if isDir { e.skipDescendants() }
                     guard ext == "epub" || ext == "pdf" else { continue }
                     let rel = String(u.path.dropFirst(root.path.count + 1))
-                    out.append(Book(rel: rel, dir: isDir, added: v?.creationDate?.timeIntervalSince1970 ?? 0))
+                    out.append(Book(rel: rel, dir: isDir, added: v?.creationDate?.timeIntervalSince1970 ?? 0, size: isDir ? 0 : v?.fileSize ?? 0))
                 }
             }
             return Self.sorted(out)
@@ -268,14 +245,16 @@ struct LibraryView: View {
     @State private var listing = false          // every collection
     @State private var making: Making? = nil
     @State private var author: String? = nil
+    @State private var by = SearchBy()
+    @State private var inside = BookSearch()
     @State private var searching = false        // the search box is open at the top (the Mac has its own in the window's bar)
     @FocusState private var typing: Bool
 
     var body: some View {
         NavigationStack(path: $path) {
-            Group {
+            // a ZStack, not a Group: the search box hangs on this, and it must stay the same box when what is shown changes
+            ZStack {
                 if !shelf.hasFolder { empty }
-                else if !q.isEmpty { results }
                 else {
                     if Mac.on { switch tab { case "books": booksPage; case "authors": authorsWide; default: readingPage } } else {
                     VStack(spacing: 0) {
@@ -287,6 +266,7 @@ struct LibraryView: View {
                     }
                     .onAppear { if !["reading", "books", "authors"].contains(tab) { tab = "reading" } }
                     }
+                    if searching || !q.isEmpty { results.background(GlassBack(quiet: true)).transition(.opacity) }
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) { if !Mac.on { top } }
@@ -347,10 +327,10 @@ struct LibraryView: View {
             else if searching {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").font(.system(size: 15, weight: .medium)).foregroundStyle(p.muted)
-                    TextField("", text: $q, prompt: Text("Title, author, words or a verse").foregroundStyle(p.muted)).font(.system(size: 16)).foregroundStyle(p.ink).focused($typing).submitLabel(.search).autocorrectionDisabled()
+                    TextField("", text: $q, prompt: Text("Title, author, words or a verse").foregroundStyle(p.muted)).font(.system(size: 16)).foregroundStyle(p.ink).focused($typing).submitLabel(.search).autocorrectionDisabled().onSubmit { Recent.add(q) }.task { typing = true }
                     if !q.isEmpty { Button { q = ""; typing = true } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(p.faint) }.buttonStyle(.plain).accessibilityLabel("Clear") }
                 }.padding(.horizontal, 14).frame(height: 42).background(Capsule().fill(p.ink.opacity(0.06)))
-                Button("Cancel") { typing = false; withAnimation(.snappy) { q = ""; searching = false } }.font(.system(size: 16)).foregroundStyle(p.ink).buttonStyle(.plain)
+                Button("Cancel") { typing = false; withAnimation(.snappy) { q = ""; searching = false; by = SearchBy() } }.font(.system(size: 16)).foregroundStyle(p.ink).buttonStyle(.plain)
             } else { ViewThatFits(in: .horizontal) { parts(19); parts(17) } }
         }
         .padding(.horizontal, edge).frame(height: 60).background(p.bg.ignoresSafeArea(edges: .top))
@@ -388,28 +368,34 @@ struct LibraryView: View {
     private var results: some View {
         let l = matches
         return ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                if !l.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Books").font(.system(size: 19, weight: .bold)).foregroundStyle(p.ink)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            LazyHStack(alignment: .top, spacing: 16) {
-                                ForEach(l) { b in
-                                    Button { go(b) } label: {
-                                        VStack(alignment: .leading, spacing: 6) { BookCover(book: b, words: true).frame(width: 104, height: 156); Text(b.title).font(.system(size: 13, weight: .medium)).foregroundStyle(p.ink).lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading) }.frame(width: 104, alignment: .leading)
-                                    }.buttonStyle(.plain).contextMenu { choices(b) }
-                                }
-                            }.frame(height: 200)
-                        }.scrollClipDisabled()
+            VStack(alignment: .leading, spacing: 24) {
+                if q.trimmingCharacters(in: .whitespaces).isEmpty { Recent { q = $0 } } else {
+                    FilterRow(by: $by, search: inside).padding(.horizontal, -18)
+                    if !l.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Books").font(.system(size: 19, weight: .bold)).foregroundStyle(p.ink)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                LazyHStack(alignment: .top, spacing: 16) {
+                                    ForEach(l) { b in
+                                        Button { Recent.add(q); go(b) } label: {
+                                            VStack(alignment: .leading, spacing: 6) { BookCover(book: b, words: true).frame(width: 104, height: 156); Text(b.title).font(.system(size: 13, weight: .medium)).foregroundStyle(p.ink).lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading) }.frame(width: 104, alignment: .leading)
+                                        }.buttonStyle(.plain).contextMenu { choices(b) }
+                                    }
+                                }.frame(height: 200)
+                            }.scrollClipDisabled()
+                        }
                     }
+                    InsideBooks(q: BookQuery(q, exact: by.exact), by: by, search: inside) { Recent.add(q) }
                 }
-                InsideBooks(q: BookQuery(q))
             }.padding(18).frame(maxWidth: 860).frame(maxWidth: .infinity).padding(.bottom, NavBar.room + 20)
-        }
+        }.scrollDismissesKeyboard(.interactively)
     }
+    /// By the name of any copy ("Loyauté" finds Loyalty and Disloyalty) or the author; accents and capitals don't matter.
     private var matches: [Book] {
-        let words = q.lowercased().split(separator: " ").map(String.init)
-        return shelf.byTitle.filter { b in let h = (b.title + " " + b.author).lowercased(); return words.allSatisfy { h.contains($0) } }
+        func low(_ s: String) -> String { s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).replacingOccurrences(of: "’", with: "'") }
+        let all = low(q).trimmingCharacters(in: CharacterSet(charactersIn: " \"“”")), words = by.exact ? [all] : all.split(separator: " ").map(String.init), test = by.test(m)
+        if all.isEmpty { return [] }
+        return shelf.byTitle.filter { b in shelf.copies(b).contains { c in guard test(c) else { return false }; let h = low(c.title + " " + c.author); return words.allSatisfy { h.contains($0) } } }
     }
     private var recent: [Book] {
         m.rpos.filter { shelf.byKey[$0.key] != nil }.sorted { ($0.value["t"] as? Double ?? 0) > ($1.value["t"] as? Double ?? 0) }.compactMap { shelf.byKey[$0.key].map(shelf.front) }.reduce(into: (seen: Set<String>(), out: [Book]())) { r, b in if r.seen.insert(b.id).inserted { r.out.append(b) } }.out
@@ -484,12 +470,17 @@ struct LibraryView: View {
         }
     }
     @ViewBuilder private func choices(_ b: Book, in list: String? = nil) -> some View {
-        let l = shelf.copies(b)
-        ForEach(l) { c in Button { reading = c } label: { Label(l.count > 1 ? "Read \(c.label(l))" : "Read", systemImage: "book") } }
+        let l = shelf.versions(b, m)
+        each(l, "Read", "book") { reading = $0 }
         ListChoices(book: b) { making = $0 }
         if let list, list != "want", let x = m.list(list), !x.smart { Button { m.put(b, in: list, false) } label: { Label("Remove from \(x.name)", systemImage: "minus.circle") } }
-        ForEach(l) { c in Button { BookShare.shared.share(c) } label: { Label(l.count > 1 ? "Share \(c.label(l))" : "Share book", systemImage: "square.and.arrow.up") } }
-        ForEach(l) { c in Button { renaming = .book(c) } label: { Label(l.count > 1 ? "Rename \(c.label(l))" : "Rename book or author", systemImage: "pencil") } }
+        each(l, "Share book", "square.and.arrow.up") { BookShare.shared.share($0) }
+        each(l, "Rename book or author", "pencil") { renaming = .book($0) }
+    }
+    /// One button, or a menu of the copies when there are more.
+    @ViewBuilder private func each(_ l: [Book], _ name: String, _ icon: String, _ go: @escaping (Book) -> Void) -> some View {
+        if l.count > 1 { Menu { ForEach(l) { c in Button(c.label(l)) { go(c) } } } label: { Label(name, systemImage: icon) } }
+        else if let b = l.first { Button { go(b) } label: { Label(name, systemImage: icon) } }
     }
 }
 

@@ -10,10 +10,10 @@ extension Book {
         return p.count > 2 && p[0].count == 1 ? p[0] + "/" + p[1] : p.count > 1 ? p[0] : ""
     }
     var home: String { Self.home(rel) }
-    init(rel: String, dir: Bool, added: Double) {
+    init(rel: String, dir: Bool, added: Double, size: Int = 0) {
         let name = (rel as NSString).lastPathComponent, file = (name as NSString).deletingPathExtension
         let author = (Self.home(rel) as NSString).lastPathComponent.trimmingCharacters(in: .whitespaces)
-        self.init(id: BookFiles.fnv(rel), rel: rel, title: BookFiles.title(file, author), author: author, kind: (name as NSString).pathExtension.lowercased(), file: file, dir: dir, added: added)
+        self.init(id: BookFiles.fnv(rel), rel: rel, title: BookFiles.title(file, author), author: author, kind: (name as NSString).pathExtension.lowercased(), file: file, dir: dir, added: added, size: size)
     }
 }
 
@@ -101,7 +101,7 @@ extension Shelf {
     @MainActor private func took(_ moved: [(String, String)], _ m: AppModel) {
         books = Self.sorted(books.map { b in
             guard let (from, to) = moved.first(where: { b.rel == $0.0 || b.rel.hasPrefix($0.0 + "/") }) else { return b }
-            let n = Book(rel: to + b.rel.dropFirst(from.count), dir: b.dir, added: b.added)
+            let n = Book(rel: to + b.rel.dropFirst(from.count), dir: b.dir, added: b.added, size: b.size)
             let c = caches.appendingPathComponent("covers")
             if n.id != b.id { try? FileManager.default.copyItem(at: c.appendingPathComponent(b.id + ".jpg"), to: c.appendingPathComponent(n.id + ".jpg")) }
             m.renamed(b, n); return n

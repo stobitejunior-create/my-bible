@@ -78,13 +78,16 @@ enum BookText {
 
 /// What to look for.
 enum BookQuery: Equatable, Sendable {
-    case words([[UInt8]])
+    case words([[UInt8]])             // near each other, in any order
+    case phrase([[UInt8]])            // just these words, one after the other
     case verse(names: [[UInt8]], plain: Bool, c: Int, v: Int)       // plain: "John", which must not match inside "1 John"
-    /// Words, or a verse such as John 15:5.
-    init?(_ q: String) {
+    /// Words, or a verse such as John 15:5. Words "in quotes" are looked for exactly.
+    init?(_ q: String, exact: Bool = false) {
+        let q = q.trimmingCharacters(in: .whitespaces), quoted = q.count > 2 && "\"“”".contains(q.first!) && "\"“”".contains(q.last!)
         if let r = Bible.parse(q), let v = r.2, q.contains(":") || q.contains(".") { self = Self.verse(r.0, r.1, v); return }
         let s = q.lowercased().replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "‘", with: "'")
         let w = s.split { !($0.isLetter || $0.isNumber || $0 == "'" || $0 == ":") }.map { Array($0.utf8) }
+        if exact || quoted { guard (w.map(\.count).max() ?? 0) > 2 || w.count > 1 else { return nil }; self = .phrase(w); return }
         guard (w.map(\.count).max() ?? 0) > 2 else { return nil }
         self = .words(w)
     }
@@ -132,6 +135,18 @@ enum BookFinder {
                     let word = whole ? (s, phrase.count) : (p, main.count), full = whole || (rest.isEmpty && (at >= n || !alnum(base[at])))
                     var e = word.0 + word.1; while e < n, alnum(base[e]) { e += 1 }
                     if full { exact += 1; if word.0 < n / 25 { early.append((word.0, e - word.0)) } else if found.count < most * 3 { found.insert((word.0, e - word.0), at: min(good, found.count)); good += 1 } } else if found.count < most { found.append((word.0, e - word.0)) }
+                }
+            case .phrase(let ws):
+                var at = 0
+                while let p = next(ws[0], at, n) {
+                    at = p + ws[0].count; var j = at, ok = j >= n || !alnum(base[j])
+                    for w in ws.dropFirst() where ok {       // commas and the like may stand between
+                        let from = j; while j < n, !alnum(base[j]), j - from < 6 { j += 1 }
+                        ok = j > from && j + w.count <= n && w.withUnsafeBufferPointer { memcmp(base + j, $0.baseAddress!, w.count) == 0 }; j += w.count; ok = ok && (j >= n || !alnum(base[j]))
+                    }
+                    guard ok else { continue }
+                    at = j; total += 1; exact += 1
+                    if p < n / 25 { early.append((p, j - p)) } else if found.count < most { found.append((p, j - p)); good += 1 }
                 }
             case .verse(let names, let plain, let c, let v):
                 let key = Array("\(c):".utf8); var at = 0
@@ -226,7 +241,7 @@ enum BookFinder {
     func refresh() async {
         let shelf = Shelf.shared
         guard Mac.on, making == nil, let root = shelf.folder, !shelf.byTitle.isEmpty else { return }
-        let books = shelf.byTitle, all = Set(shelf.books.map(\.key)); making = (0, 0); defer { making = nil }
+        let books = shelf.toSearch, all = Set(shelf.books.map(\.key)); making = (0, 0); defer { making = nil }
         let plan: [(n: Int, old: Part?, todo: [(Book, Int)], keep: [String])] = await Task.detached(priority: .utility) {
             try? FileManager.default.createDirectory(at: root.appendingPathComponent(Self.folder), withIntermediateDirectories: true)
             let groups = Dictionary(grouping: books, by: { Self.part($0.key) })

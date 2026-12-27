@@ -51,6 +51,7 @@ enum BookFiles {
         if !author.isEmpty, t.lowercased().hasSuffix(" - " + author.lowercased()) { t = String(t.dropLast(author.count + 3)) }
         else if author.isEmpty, let m = groups(#"^(.*) - ([^-]{3,40})$"#, t).first, m.count == 2 { t = m[0] }
         t = t.replacingOccurrences(of: "_ ", with: ": ").replacingOccurrences(of: "_", with: " ")
+        t = t.trimmingCharacters(in: .whitespaces)
         if t.hasSuffix(", The") { t = "The " + t.dropLast(5) }
         return t.trimmingCharacters(in: .whitespaces)
     }

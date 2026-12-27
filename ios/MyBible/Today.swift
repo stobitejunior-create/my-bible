@@ -21,10 +21,7 @@ struct TodayView: View {
         let wide = Mac.on && width > 860
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(Date().formatted(.dateTime.weekday(.wide).day().month(.wide))).font(.system(size: 15)).foregroundStyle(p.muted)
-                    Text("Today").font(.system(size: 32, weight: .bold)).foregroundStyle(p.ink)
-                }.padding(.leading, 4).accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+                DayCard(left: Set(due.map(\.x.id)), pray: pray.count, work: work.count)
                 if let t = m.cloudTrouble { trouble(t) }
                 if wide {
                     HStack(alignment: .top, spacing: 26) { reading.frame(maxWidth: .infinity); people(f, pray, work).frame(maxWidth: .infinity) }

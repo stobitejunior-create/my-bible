@@ -89,6 +89,8 @@ struct BookPage: View {
     @State private var making: Making?
     @State private var planning: Sched?
     @State private var more = false
+    @State private var removing: Removing?
+    @State private var known: [Book] = []        // its copies, to stay on one that is left when others are deleted
     @State private var away = false        // still in iCloud
     @State private var asking = false        // which copy to read
     private var copies: [Book] { Shelf.shared.versions(book, m) }
@@ -119,11 +121,19 @@ struct BookPage: View {
         .navigationTitle("").navigationBarTitleDisplayMode(.inline)
         .sheet(item: $planning) { PlanForm(s: $0, book: Shelf.shared.last(book, m)).carry(m, p) }
         .sheet(item: $making) { ListForm(making: $0) { _ in }.carry(m, p) }
+        .sheet(item: $removing) { RemoveSheet(what: $0).carry(m, p) }
+        .onChange(of: book.id, initial: true) { known = Shelf.shared.copies(book) }
+        .onChange(of: Shelf.shared.books) { _, l in
+            let ids = Set(l.map(\.id)), left = known.filter { ids.contains($0.id) }
+            if left.isEmpty { dismiss() } else if !ids.contains(book.id) || left.count < known.count { book = Shelf.shared.front(left[0]) }
+            known = Shelf.shared.copies(book)
+        }
         .toolbar { ToolbarItem(placement: .primaryAction) { Menu { ListChoices(book: book) { making = $0 } } label: { Image(systemName: "rectangle.stack.badge.plus") }.accessibilityLabel("Add to collection") }
             ToolbarItem(placement: .primaryAction) { 
             if copies.count > 1 { Menu { ForEach(copies) { c in Button("Share \(c.label(copies))") { BookShare.shared.share(c) } } } label: { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("Share book") }
             else { Button { BookShare.shared.share(book) } label: { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("Share book") }
-         } }
+         }
+            ToolbarItem(placement: .primaryAction) { Button { removing = Removing(copies: Shelf.shared.copies(book)) } label: { Image(systemName: "trash") }.accessibilityLabel("Delete book") } }
         .task(id: book.id) {
             about = nil; failed = false; away = false; more = false
             // on a phone or iPad, looking at a book doesn't download it

@@ -211,7 +211,7 @@ final class AppModel {
         tomb = s["tomb"] as? [String: Double] ?? [:]
         for (k, v) in s["shep"] as? [String: [String: Any]] ?? [:] { shep[k] = ShepDoc(k, v) }
         loadPhotos()
-        rpos = s["rpos"] as? [String: [String: Any]] ?? [:]
+        rpos = s["rpos"] as? [String: [String: Any]] ?? [:]; tellShelf()
         session = s["session"] as? [String: Any]
         outbox = s["outbox"] as? [String: [String: Any]] ?? [:]
         syncLast = s["syncLast"] as? String ?? syncLast
@@ -375,7 +375,7 @@ final class AppModel {
                 if first || gone != nil { takeBookmarks(theirs, gone: (gone ?? [:]).mapValues(\.doubleValue)) } else { bookmarks = theirs }      // the phone site doesn't say what it took off
             } else if id.hasPrefix("r-") {
                 let k = String(id.dropFirst(2))
-                if let d, (d["t"] as? Double ?? 0) > (rpos[k]?["t"] as? Double ?? 0) { rpos[k] = d }
+                if let d, (d["t"] as? Double ?? 0) > (rpos[k]?["t"] as? Double ?? 0) { rpos[k] = d; if k.hasPrefix("hid:") { tellShelf() } }
             } else if id == "x-history" {
                 let theirs = Self.spots(d?["list"])
                 history = Array((history + theirs).sorted { $0.t > $1.t }.reduce(into: [Spot]()) { acc, s in if acc.last.map({ $0.b != s.b || $0.c != s.c }) ?? true { acc.append(s) } }.prefix(100))
@@ -525,7 +525,7 @@ final class AppModel {
         if takeBookmarks(spots, gone: j["tomb"] as? [String: Double] ?? [:]) { changed = true; putBookmarks() }
         bookmarksT = Set(spots.map { Self.spotKey($0.b, $0.c, $0.v) }) == Set(bookmarks.map { Self.spotKey($0.b, $0.c, $0.v) }) ? max(bookmarksT, j["bookmarksT"] as? Double ?? 0) : now
         for (k, d) in j["rpos"] as? [String: [String: Any]] ?? [:] where ShepDoc.num(d["t"]) > ShepDoc.num(rpos[k]?["t"]) { rpos[k] = d; changed = true }
-        if changed { followNames() }
+        if changed { followNames(); tellShelf() }
         let theirs = Self.spots(j["history"])
         if !theirs.isEmpty {
             let all = Array((history + theirs).sorted { $0.t > $1.t }.reduce(into: [Spot]()) { acc, s in if !acc.contains(where: { $0.b == s.b && $0.c == s.c && abs($0.t - s.t) < 1 }) && (acc.last.map { $0.b != s.b || $0.c != s.c } ?? true) { acc.append(s) } }.prefix(100))

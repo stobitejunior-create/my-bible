@@ -83,15 +83,15 @@ enum BookNames {
 extension Shelf {
     @MainActor func rename(_ b: Book, title: String, author: String, model: AppModel) async throws {
         guard let root = folder else { throw Oops("Choose your books folder first.") }
-        let homes = Array(Set(books.map(\.home))).filter { !$0.isEmpty }
+        let homes = Array(Set(all.map(\.home))).filter { !$0.isEmpty }
         let to = try await Task.detached { let to = BookNames.path(b, title, author, root, homes); try BookNames.move(root, b.rel, to); return to }.value
         took([(b.rel, to)], model)
     }
     @MainActor func renameAuthor(_ b: Book, to name: String, model: AppModel) async throws {
         guard let root = folder else { throw Oops("Choose your books folder first.") }
         var stayed = 0
-        for home in Set(books.filter { $0.author == b.author }.map(\.home)).sorted() {       // usually one folder, but there can be two
-            let homes = Array(Set(books.map(\.home))).filter { !$0.isEmpty }
+        for home in Set(all.filter { $0.author == b.author }.map(\.home)).sorted() {       // usually one folder, but there can be two
+            let homes = Array(Set(all.map(\.home))).filter { !$0.isEmpty }
             let r = try await Task.detached { try BookNames.author(root, home, BookNames.safe(name), homes: homes) }.value
             took(r.moved, model); stayed += r.stayed
         }
@@ -99,13 +99,16 @@ extension Shelf {
     }
     /// Carry each moved book's cover and reading place over to its new name.
     @MainActor private func took(_ moved: [(String, String)], _ m: AppModel) {
-        books = Self.sorted(books.map { b in
+        var hid: [(Book, Book)] = []
+        all = Self.sorted(all.map { b in
             guard let (from, to) = moved.first(where: { b.rel == $0.0 || b.rel.hasPrefix($0.0 + "/") }) else { return b }
             let n = Book(rel: to + b.rel.dropFirst(from.count), dir: b.dir, added: b.added, size: b.size)
             let c = caches.appendingPathComponent("covers")
             if n.id != b.id { try? FileManager.default.copyItem(at: c.appendingPathComponent(b.id + ".jpg"), to: c.appendingPathComponent(n.id + ".jpg")) }
+            if removed.contains(b.mark) { hid.append((b, n)) }
             m.renamed(b, n); return n
         })
+        m.putBack(hid.map(\.0)); m.removeBooks(hid.map(\.1))       // a removed book in that folder stays removed
         keepList(); stale = scanning; m.persist()
     }
 }

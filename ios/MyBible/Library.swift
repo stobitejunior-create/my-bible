@@ -26,7 +26,19 @@ struct Book: Identifiable, Hashable {
 @Observable
 final class Shelf {
     static let shared = Shelf()
-    var books: [Book] = [] { didSet { order() } }       // by author, then title
+    /// Every book in the folder, by author, then title.
+    var all: [Book] = [] { didSet { sift() } }
+    /// The ones in the Library: all but those you removed (Remove.swift).
+    private(set) var books: [Book] = []
+    private(set) var away: [Book] = []
+    private(set) var removed = Set(UserDefaults.standard.stringArray(forKey: "libRemoved") ?? [])
+    func setRemoved(_ s: Set<String>) { if s != removed { removed = s; UserDefaults.standard.set(Array(s), forKey: "libRemoved"); sift() } }
+    private func sift() {
+        if removed.isEmpty { books = all; away = [] } else { let g = Dictionary(grouping: all) { removed.contains($0.mark) }; books = g[false] ?? []; away = g[true] ?? [] }
+        order()
+    }
+    /// Something that couldn't be put back, to say so.
+    var oops = ""
     private(set) var byTitle: [Book] = []
     private(set) var byAuthor: [(name: String, books: [Book])] = []
     private(set) var newest: [Book] = []
@@ -75,7 +87,7 @@ final class Shelf {
 
     init() {
         if let d = try? Data(contentsOf: caches.appendingPathComponent("books.json")),
-           let a = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] { books = a.compactMap { Book($0) }; order() }
+           let a = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] { all = a.compactMap { Book($0) }; sift() }
     }
 
     var folder: URL? {
@@ -92,7 +104,7 @@ final class Shelf {
         if let d = try? u.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) { UserDefaults.standard.set(d, forKey: "libraryBookmark") }
         scoped?.stopAccessingSecurityScopedResource(); scoped = u
         folderName = u.lastPathComponent; UserDefaults.standard.set(folderName, forKey: "libraryFolderName")
-        books = []
+        all = []
         Task { await scan() }
     }
     func url(_ b: Book) -> URL? { folder?.appendingPathComponent(b.rel) }
@@ -127,10 +139,10 @@ final class Shelf {
         }.value
         scanning = false
         if stale { stale = false; return await scan() }        // a book was renamed while looking: look again
-        if !found.isEmpty, found != books { books = found; keepList() }       // nothing new: leave the lists as they are
+        if !found.isEmpty, found != all { all = found; keepList() }       // nothing new: leave the lists as they are
     }
     @ObservationIgnored var stale = false
-    func keepList() { if let d = try? JSONSerialization.data(withJSONObject: books.map(\.dict)) { try? d.write(to: caches.appendingPathComponent("books.json")) } }
+    func keepList() { if let d = try? JSONSerialization.data(withJSONObject: all.map(\.dict)) { try? d.write(to: caches.appendingPathComponent("books.json")) } }
     static func sorted(_ l: [Book]) -> [Book] { l.sorted { $0.author == $1.author ? $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending : $0.author.localizedCaseInsensitiveCompare($1.author) == .orderedAscending } }
 
     /// The book's files, downloading it from iCloud first if needed (this can take a while for a big book).
@@ -240,6 +252,8 @@ struct LibraryView: View {
     @State private var picking = false
     @State private var reading: Book? = nil
     @State private var renaming: Renaming? = nil
+    @State private var removing: Removing? = nil
+    @State private var away = false             // the books you removed
     @State private var path: [Stop] = []
     @State private var planning = false         // reading schedules
     @State private var listing = false          // every collection
@@ -304,6 +318,9 @@ struct LibraryView: View {
             .sheet(item: $making) { ListForm(making: $0) { _ in }.carry(m, p) }
             .modifier(GettingBook())
             .sheet(item: $renaming) { r in RenameSheet(what: r).carry(m, p) }
+            .sheet(item: $removing) { RemoveSheet(what: $0).carry(m, p) }
+            .sheet(isPresented: $away) { RemovedSheet().carry(m, p) }
+            .alert(shelf.oops, isPresented: Binding(get: { !shelf.oops.isEmpty }, set: { if !$0 { shelf.oops = "" } })) { Button("OK") {} }
             .onChange(of: m.libRead, initial: true) { _, b in if let b { m.libRead = nil; reading = b } }
             .fullScreenCover(item: $reading) { b in BookReader(book: b).carry(m, p) }
         }
@@ -317,6 +334,7 @@ struct LibraryView: View {
             Picker("View", selection: $list) { Label("Grid", systemImage: "square.grid.2x2").tag(false); Label("List", systemImage: "list.bullet").tag(true) }.pickerStyle(.inline)
             if !Mac.on && tab == "books" { sorts.pickerStyle(.inline) }
             Button { Task { await shelf.scan() } } label: { Label("Look for new books", systemImage: "arrow.clockwise") }
+            if !shelf.away.isEmpty { Button { away = true } label: { Label("Removed books", systemImage: "eye.slash") } }
         }
         Button { picking = true } label: { Label(shelf.hasFolder ? "Choose another folder" : "Choose your books folder", systemImage: "folder") }
     }
@@ -476,6 +494,8 @@ struct LibraryView: View {
         if let list, list != "want", let x = m.list(list), !x.smart { Button { m.put(b, in: list, false) } label: { Label("Remove from \(x.name)", systemImage: "minus.circle") } }
         each(l, "Share book", "square.and.arrow.up") { BookShare.shared.share($0) }
         each(l, "Rename book or author", "pencil") { renaming = .book($0) }
+        Divider()
+        Button(role: .destructive) { removing = Removing(copies: shelf.copies(b)) } label: { Label("Delete book", systemImage: "trash") }
     }
     /// One button, or a menu of the copies when there are more.
     @ViewBuilder private func each(_ l: [Book], _ name: String, _ icon: String, _ go: @escaping (Book) -> Void) -> some View {
@@ -487,9 +507,10 @@ struct LibraryView: View {
 /// One author's books, kept up to date if one is renamed.
 struct AuthorPage<G: View>: View {
     @Environment(\.palette) private var p
+    @Environment(\.dismiss) private var dismiss
     let name: String; @ViewBuilder let grid: ([Book]) -> G
     var body: some View {
-        ScrollView { grid(Shelf.shared.byAuthor.first { $0.name == name }?.books ?? []) }.background(GlassBack(quiet: true)).toolbarVisibility(.visible, for: .navigationBar).navigationTitle(name.isEmpty ? "Other books" : name).navigationBarTitleDisplayMode(.inline)
+        ScrollView { grid(Shelf.shared.byAuthor.first { $0.name == name }?.books ?? []) }.background(GlassBack(quiet: true)).toolbarVisibility(.visible, for: .navigationBar).onChange(of: Shelf.shared.byAuthor.contains { $0.name == name }) { _, on in if !on { dismiss() } }.navigationTitle(name.isEmpty ? "Other books" : name).navigationBarTitleDisplayMode(.inline)
     }
 }
 

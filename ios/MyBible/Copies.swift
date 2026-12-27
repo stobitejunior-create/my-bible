@@ -53,10 +53,13 @@ enum Copies {
     /// The books, each with all its copies, the one to show first: English, the full edition, an EPUB, the latest edition.
     static func together(_ books: [Book]) -> [[Book]] {
         var out: [[Book]] = [], groups: [String: [(sub: String, book: Book)]] = [:]
+        // "Judging When Why How" is the same as "Judging: When? Why? How?"
+        var cuts: [String: (main: String, sub: String)] = [:]
+        for b in books where b.title.contains(": ") { let t = split(b.title, b.author).name; if let c = t.range(of: ": ") { cuts[b.author + "|" + plain(t)] = (plain(String(t[..<c.lowerBound])), plain(String(t[c.upperBound...]))) } }
         for b in books {
-            let t = split(b.title, b.author).name, cut = t.range(of: ": "), names = same[b.author]
-            let main = plain(cut.map { String(t[..<$0.lowerBound]) } ?? t); if main.isEmpty { out.append([b]); continue }
-            let known = names?[plain(t)] ?? names?[main], sub = known != nil || tongue(b) != "English" ? "" : cut.map { plain(String(t[$0.upperBound...])) } ?? ""
+            let t = split(b.title, b.author).name, cut = t.range(of: ": "), names = same[b.author], whole = cut == nil ? cuts[b.author + "|" + plain(t)] : nil
+            let main = whole?.main ?? plain(cut.map { String(t[..<$0.lowerBound]) } ?? t); if main.isEmpty { out.append([b]); continue }
+            let known = names?[plain(t)] ?? names?[main], sub = known != nil || tongue(b) != "English" ? "" : whole?.sub ?? cut.map { plain(String(t[$0.upperBound...])) } ?? ""
             let papers = folders(b).filter { $0 == "old" || $0 == "new" }        // old and new question papers under the same name are different
             groups[([b.author, known ?? main] + papers).joined(separator: "|"), default: []].append((sub, b))
         }

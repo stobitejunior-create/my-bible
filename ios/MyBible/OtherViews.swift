@@ -149,6 +149,7 @@ struct MenuSheet: View {
                     row("History", "clock.arrow.circlepath", "") { go(.history) }
                 }
                 Section {
+                    row("Calm reading", "leaf", "One verse at a time") { go(.calm) }
                     row("Auto-scroll", "arrow.down.circle", AutoBar.name(m.autoSpeed)) { m.autoStart = true }
                     row("Full-screen verses", "play.rectangle", "") { go(.slides) }
                 }

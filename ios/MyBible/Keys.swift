@@ -3,7 +3,7 @@
 import SwiftUI
 
 /// What a menu asks the Bible page to do.
-enum MenuAsk: String { case search, books, versions, settings, next, back, listen, marks, bookmarks, history, plans, god }
+enum MenuAsk: String { case search, books, versions, settings, next, back, listen, marks, bookmarks, history, plans, god, calm }
 
 struct Keys: Commands {
     let m: AppModel
@@ -19,6 +19,7 @@ struct Keys: Commands {
             Divider()
             ask("Listen", .listen, "l")
             Button("Reading Schedules") { m.tab = .bible; m.ask = .plans }
+            ask("Calm Reading", .calm, "d")
             Button("Auto-scroll") { m.tab = .bible; m.autoStart = true }.keyboardShortcut("r")
             Divider()
             Button("Bigger Text") { m.fontSize = min(34, m.fontSize + 1) }.keyboardShortcut("=")

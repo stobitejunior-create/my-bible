@@ -60,17 +60,21 @@ struct Place: Hashable, Identifiable {
     @ObservationIgnored private var v: CGFloat = 0
     @ObservationIgnored private var last = 0.0
     @ObservationIgnored private var link: CADisplayLink?
+    @ObservationIgnored private var w: CGFloat = 15         // how quickly it comes to rest
     func hold() { link?.invalidate(); link = nil; busy = true }
-    func release(_ speed: CGFloat) {
-        hold(); v = speed; last = 0
+    func release(_ speed: CGFloat) { v = speed; w = 15; run() }
+    /// Come to rest more gently. Without a speed it carries on at the one it has.
+    func glide(_ w: CGFloat, speed: CGFloat? = nil) { if let speed { v = speed }; self.w = w; run() }
+    private func run() {
+        hold(); last = 0
         let l = CADisplayLink(target: self, selector: #selector(step)); l.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         l.add(to: .main, forMode: .common); link = l
     }
     @objc private func step(_ l: CADisplayLink) {
         let t = last == 0 ? l.targetTimestamp - l.timestamp : min(1 / 30, l.targetTimestamp - last); last = l.targetTimestamp       // a late frame never makes it leap
-        let w: CGFloat = 15, k = v + w * x, e = exp(-w * t)
+        let k = v + w * x, e = exp(-w * t)
         let nx = (x + k * t) * e; v = (v - w * k * t) * e
-        if abs(nx) < 0.4, abs(v) < 12 { x = 0; link?.invalidate(); link = nil; busy = false } else { x = nx }
+        if abs(nx) < 0.4, abs(v) < 12 { x = 0; v = 0; link?.invalidate(); link = nil; busy = false } else { x = nx }
     }
 }
 struct Pulled: ViewModifier { let pull: Pull; func body(content: Content) -> some View { content.offset(x: pull.x) } }

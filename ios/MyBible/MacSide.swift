@@ -49,6 +49,7 @@ struct MacSide: View {
                 VStack(alignment: .leading, spacing: 2) {
                     row("Today", "sun.max", m.tab == .today) { m.tab = .today }
                     row("Read", "book", m.tab == .bible, "\(Bible.names[m.book]) \(m.chapter + 1)") { m.tab = .bible; m.bibleTapped() }
+                    row("Calm reading", "leaf", false) { ask(.calm) }
                     row("Schedules", "calendar", false, count(m.plans.filter { !$0.done }.count)) { ask(.plans) }
                     row("Highlights", "highlighter", false, count(m.marks.count)) { ask(.marks) }
                     row("Bookmarks", "bookmark", false, count(m.bookmarks.count)) { ask(.bookmarks) }

@@ -11,6 +11,7 @@ struct ReaderView: View {
     @State private var speaker = Speaker()
     @State private var auto = AutoScroll()
     @State private var slides = false
+    @State private var calm: CalmLine? = nil         // calm reading (Calm.swift) is open, and began here
     @State private var wordMenu: WordSpot? = nil     // the word being held, or the one whose Strong's is open
     @State private var wordSel: WordSel? = nil       // words picked for highlighting (handles showing)
     @State private var desk = Desk()
@@ -42,7 +43,7 @@ struct ReaderView: View {
     @State private var said: String? = nil           // a few words shown for a moment after a change
     @State private var sayTask: Task<Void, Never>?
 
-    enum Sheet: Identifiable { case verse(Int), note(Int), books, versions, settings, search, menu, marks, bookmarks, history, plans, sync, strongs(String, String), image(String, String), icloud, backups, slides
+    enum Sheet: Identifiable { case verse(Int), note(Int), books, versions, settings, search, menu, marks, bookmarks, history, plans, sync, strongs(String, String), image(String, String), icloud, backups, slides, calm
         var id: String { "\(self)" } }
 
     var body: some View {
@@ -108,10 +109,11 @@ struct ReaderView: View {
             guard let a else { return }; m.ask = nil
             switch a { case .search: sheet = .search; case .books: sheet = .books; case .versions: sheet = .versions; case .settings: sheet = .settings
             case .next: if sheet == nil { turn(1) }; case .back: if sheet == nil { turn(-1) }; case .listen: if speaker.on { speaker.stop() } else { auto.stop(); listen() }
-            case .marks: sheet = .marks; case .bookmarks: sheet = .bookmarks; case .history: sheet = .history; case .plans: sheet = .plans; case .god: toggleGod(at: topVerse) }
+            case .marks: sheet = .marks; case .bookmarks: sheet = .bookmarks; case .history: sheet = .history; case .plans: sheet = .plans; case .god: toggleGod(at: topVerse); case .calm: if sheet == nil, calm == nil { startCalm() } }
         }
         .onChange(of: !selected.isEmpty || picking || sheet != nil || m.tab != .bible, initial: true) { _, h in auto.hold = h }
         .onChange(of: dragging) { _, d in holding = d; if !d { grab = nil; pressedAt = Date() } }
+        .fullScreenCover(item: $calm) { l in CalmView(m.version, l, speaker: speaker, went: calmWent, listen: { listen(from: $0) }, done: { calmDone($0, l) }).carry(m, p) }
         .fullScreenCover(isPresented: $slides) { SlideshowView { b, c, v in open(b, c, verse: v) }.carry(m, p) }
         .onAppear { if let x = UserDefaults.standard.string(forKey: "pickVerses") { Task { try? await Task.sleep(for: .seconds(1.5)); for v in x.split(separator: " ").compactMap({ Int($0) }) { pick(v) }; if let v = Int(UserDefaults.standard.string(forKey: "openVerse") ?? "") { selected = []; sheet = .verse(v) } } } }      // a launch argument only
         .onAppear { if let x = UserDefaults.standard.string(forKey: "openStrongs") { if Mac.on { side = ("word", x) } else { sheet = .strongs("word", x) } } }      // a launch argument only, like openTab
@@ -174,7 +176,7 @@ struct ReaderView: View {
     private func closeSide() { withAnimation(.snappy) { side = nil; wordMenu = nil } }
     /// Left and right turn the chapter; space goes down a screen, then on to the next chapter.
     private func key(_ k: Key) -> Bool {
-        guard m.tab == .bible, sheet == nil, !slides else { return false }
+        guard m.tab == .bible, sheet == nil, !slides, calm == nil else { return false }
         switch k {
         case .left: turn(-1); case .right: turn(1)
         case .space, .pageDown: if !pager.page(1) { turn(1) }
@@ -267,6 +269,28 @@ struct ReaderView: View {
         sheet = nil
         if speaker.on { speaker.stop() }
         Task { try? await Task.sleep(for: .milliseconds(450)); slides = true }
+    }
+    // MARK: calm reading
+    /// From the verse picked, the one being read aloud, or the one at the top of the page.
+    private func startCalm() {
+        let l = CalmLine(b: m.book, c: m.chapter, v: selected.min() ?? speaker.verse ?? topVerse ?? 1), wait = sheet != nil
+        noteNow(); noting?.cancel(); sheet = nil; auto.stop(); wordMenu = nil; wordSel = nil; selected = []
+        if wait { Task { try? await Task.sleep(for: .milliseconds(450)); calm = l } } else { calm = l }
+    }
+    /// It went on to another chapter: this page goes along underneath.
+    private func calmWent(_ l: CalmLine, _ chosen: Bool) {
+        let voice = speaker.on; if chosen { m.planFollow = false; if voice { speaker.stop() } }
+        near = []; cut = [:]; selected = []; m.go(l.b, l.c); took(top: true)
+        if m.planFollow, let s = m.planNow, Sched.abs(l.b, l.c) < s.a { m.planFollow = false }
+    }
+    /// Back on the page, at the verse you stopped on.
+    private func calmDone(_ l: CalmLine, _ from: CalmLine) {
+        if l.b != m.book || l.c != m.chapter { calmWent(l, false) }
+        if m.planFollowed, let s = m.planNow, case let i = Sched.abs(l.b, l.c), i >= s.a, i < s.z, s.at.i <= i { m.reached(s.id, Sched.At(i: i, v: max(1, l.v))) }
+        landed = nil; calm = nil
+        if l.v < 2 { took(top: true) } else if l != from { Task { @MainActor in try? await Task.sleep(for: .milliseconds(350)); high = true; scrollTo = l.v } }
+        if m.planFollow { settle(1.8) }
+        if m.planNow?.done == true { withAnimation(.snappy) { m.planOn = nil } }
     }
     private func peekExit() {
         guard m.fullScreen else { return }
@@ -440,13 +464,7 @@ struct ReaderView: View {
         try? await Task.sleep(for: .milliseconds(900)); if Task.isCancelled { return }      // still here: get the other versions of this chapter too
         Extras.warm(m.book, m.chapter)
     }
-    private func wordFills(_ raw: String, _ mk: Mark?) -> [Int: Color] {
-        guard let ws = mk?.words, !ws.isEmpty else { return [:] }
-        let t = VerseText.shown(raw), cols = VerseText.wordColors(t, VerseText.words(t), ws)
-        var out: [Int: Color] = [:]
-        for (k, f) in VerseText.fullIndex(raw, godOnly: m.godOn).enumerated() { if f >= 0, let c = cols[safe: f] ?? nil, let h = Highlights.of(c) { out[k] = h.fill(p) } }
-        return out
-    }
+    private func wordFills(_ raw: String, _ mk: Mark?) -> [Int: Color] { m.wordFills(raw, mk, p, god: m.godOn) }
     private func flashVerse(_ v: Int) { flash = v; Task { try? await Task.sleep(for: .seconds(1.4)); withAnimation(.easeOut(duration: 0.8)) { flash = nil } } }
 
     private func footer(_ x: Place) -> some View {
@@ -542,7 +560,7 @@ struct ReaderView: View {
     }
     /// Your place: the verse at the top of the page, or the next chapter once the last verse has been on the screen for a few seconds.
     private func noteNow() {
-        guard m.tab == .bible || noting != nil, let y0 = landed, m.planFollowed, let s = m.planNow, let v = pager.view else { return }
+        guard calm == nil, m.tab == .bible || noting != nil, let y0 = landed, m.planFollowed, let s = m.planNow, let v = pager.view else { return }
         let i = Sched.abs(m.book, m.chapter); guard i >= s.a, i < s.z else { return }
         let n = Bible.chapter(m.version, m.book, m.chapter).count, foot = v.contentOffset.y + v.bounds.height - v.adjustedContentInset.bottom
         if let r = map.bounds(n), r.maxY + 14 < foot, Date().timeIntervalSince(since) > 6 { tell(m.reached(s.id, Sched.At(i: i + 1))) }
@@ -569,8 +587,8 @@ struct ReaderView: View {
         case .versions: VersionPicker()
         case .settings: SettingsSheet().presentationDetents([.medium, .large])
         case .search: SearchView { b, c, v in open(b, c, verse: v) }
-        case .menu: MenuSheet(go: { next in if case .slides = next { startSlides() } else { sheet = next } }, open: { b, c, v in open(b, c, verse: v) })
-        case .slides: EmptyView()
+        case .menu: MenuSheet(go: { next in if case .slides = next { startSlides() } else if case .calm = next { startCalm() } else { sheet = next } }, open: { b, c, v in open(b, c, verse: v) })
+        case .slides, .calm: EmptyView()
         case .marks: MarksView { b, c, v in open(b, c, verse: v) }
         case .bookmarks: SpotsView(title: "Bookmarks", bookmarks: true) { b, c, v in open(b, c, verse: v) }
         case .history: SpotsView(title: "History", bookmarks: false) { b, c, v in open(b, c, verse: v) }
@@ -581,6 +599,17 @@ struct ReaderView: View {
         case .strongs(let w, let id): StrongsView(word: w, id: id, highlight: wordMenu == nil ? nil : highlightHeld) { b, c, v in open(b, c, verse: v) }.presentationDetents(UIDevice.current.userInterfaceIdiom == .phone ? [.fraction(0.7), .large] : [.large])
         case .image(let t, let r): VerseImageSheet(text: t, ref: r)
         }
+    }
+}
+
+extension AppModel {
+    /// The colour of each highlighted word in a verse.
+    func wordFills(_ raw: String, _ mk: Mark?, _ p: Palette, god: Bool = false) -> [Int: Color] {
+        guard let ws = mk?.words, !ws.isEmpty else { return [:] }
+        let t = VerseText.shown(raw), cols = VerseText.wordColors(t, VerseText.words(t), ws)
+        var out: [Int: Color] = [:]
+        for (k, f) in VerseText.fullIndex(raw, godOnly: god).enumerated() { if f >= 0, let c = cols[safe: f] ?? nil, let h = Highlights.of(c) { out[k] = h.fill(p) } }
+        return out
     }
 }
 
